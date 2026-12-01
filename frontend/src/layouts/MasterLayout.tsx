@@ -63,7 +63,11 @@ const MasterLayout: React.FC<MasterLayoutProps> = ({ children }) => {
         />
         <div style={{ padding: 16, borderTop: `1px solid ${token.colorSplit}` }}>
           <Space>
-            <Avatar icon={<UserOutlined />} />
+            <Avatar
+              size={36}
+              src={(user as any)?.profile?.photo || undefined}
+              icon={!(user as any)?.profile?.photo ? <UserOutlined /> : undefined}
+            />
             <div>
               <Text strong>{user?.first_name || user?.username}</Text>
               <br />

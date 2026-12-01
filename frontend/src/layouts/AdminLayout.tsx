@@ -249,8 +249,12 @@ const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
         />
         <div style={{ padding: 16, borderTop: `1px solid ${token.colorSplit}` }}>
           <Space>
-            <Avatar icon={<UserOutlined />}>
-              {user?.first_name?.[0] || user?.username?.[0]}
+            <Avatar
+              size={36}
+              src={(user as any)?.profile?.photo || undefined}
+              icon={!(user as any)?.profile?.photo ? <UserOutlined /> : undefined}
+            >
+              {!(user as any)?.profile?.photo && (user?.first_name?.[0] || user?.username?.[0])}
             </Avatar>
             <div>
               <Text strong>{user?.first_name || user?.username}</Text>

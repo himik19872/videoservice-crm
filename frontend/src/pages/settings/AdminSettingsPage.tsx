@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Typography, Card, Tabs, Table, Button, Form, Input, Select, Switch, message, Popconfirm, Space, Tag, Modal, InputNumber, Divider, Checkbox } from 'antd';
+import { Typography, Card, Tabs, Table, Button, Form, Input, Select, Switch, message, Popconfirm, Space, Tag, Modal, InputNumber, Divider, Checkbox, Avatar } from 'antd';
 import { EditOutlined, DeleteOutlined, PlusOutlined, SaveOutlined, DatabaseOutlined, CameraOutlined, UserOutlined, CloudUploadOutlined, QrcodeOutlined, ReloadOutlined, KeyOutlined, BellOutlined } from '@ant-design/icons';
 import { QRCodeSVG } from 'qrcode.react';
 import api from '../../services/api';
@@ -486,7 +486,22 @@ const AdminSettingsPage: React.FC = () => {
     try { const r = await api.post('/system-settings/backup_db/'); message.success(r.data.message || 'Бэкап создан'); } catch (e: any) { message.error(e?.response?.data?.error || 'Ошибка'); }
   };
 
-  const columns = [
+  const columns: any[] = [
+    {
+      title: '', key: 'photo', width: 56,
+      render: (_: any, r: any) => {
+        const photo = r.photo || r.user?.profile?.photo || '';
+        return (
+          <Avatar
+            size={32}
+            src={photo || undefined}
+            icon={!photo ? <UserOutlined /> : undefined}
+          >
+            {!photo && (r.first_name?.[0] || r.username?.[0])}
+          </Avatar>
+        );
+      },
+    },
     { title: 'Логин', dataIndex: 'username', key: 'username', width: 120 },
     { title: 'Имя', dataIndex: 'first_name', key: 'fn', width: 100 },
     { title: 'Фамилия', dataIndex: 'last_name', key: 'ln', width: 110 },
