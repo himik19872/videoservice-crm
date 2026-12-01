@@ -1942,17 +1942,23 @@ class AuditLogSerializer(serializers.ModelSerializer):
     """Журнал действий сотрудников"""
     user_name = serializers.SerializerMethodField()
     action_display = serializers.CharField(source='get_action_display', read_only=True)
+    action_label = serializers.SerializerMethodField()
 
     class Meta:
         model = AuditLog
-        fields = ['id', 'user', 'user_name', 'action', 'action_display',
+        fields = ['id', 'user', 'user_name', 'action', 'action_display', 'action_label',
                   'model_name', 'object_id', 'object_repr', 'details',
-                  'ip_address', 'created_at']
+                  'ip_address', 'path', 'method', 'user_agent', 'created_at']
 
     def get_user_name(self, obj):
         if obj.user:
             return obj.user.get_full_name() or obj.user.username
         return 'Система'
+
+    def get_action_label(self, obj):
+        """Подпись под-действия: «Назначение мастера», «Подтверждение выполнения»…"""
+        details = obj.details or {}
+        return details.get('action_label') or ''
 
 
 # ══════════════════════════════════════════════════════════════════

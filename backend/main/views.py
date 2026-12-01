@@ -4,6 +4,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated, IsAdminUser
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from .permissions import ModulePermission
 from rest_framework.response import Response
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.authtoken.models import Token
 from django_filters.rest_framework import DjangoFilterBackend
 from django.contrib.auth import authenticate
@@ -4292,10 +4293,32 @@ def login_view(request):
 
     token, _ = Token.objects.get_or_create(user=user)
 
+    # Вход в журнал аудита
+    try:
+        from .middleware import log_manual_action
+        log_manual_action(
+            user, 'login', 'Авторизация',
+            object_repr=user.get_full_name() or user.username,
+            object_id=user.id,
+            details={'username': user.username, 'role': getattr(profile, 'role', '')},
+            request=request,
+        )
+    except Exception:
+        pass
+
     return Response({
         'token': token.key,
         'user': UserSerializer(user).data,
     })
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def logout_view(request):
+    """Выход из системы: удаляет токен. Событие в журнал пишет middleware аудита."""
+    user = request.user
+    Token.objects.filter(user=user).delete()
+    return Response({'success': True})
 
 
 @api_view(['GET'])
@@ -6711,13 +6734,21 @@ class ApartmentViewSet(viewsets.ReadOnlyModelViewSet):
 # Аудит действий сотрудников
 # ══════════════════════════════════════════════════════════════════
 
+class AuditLogPagination(PageNumberPagination):
+    page_size = 50
+    page_size_query_param = 'page_size'
+    max_page_size = 500
+
+
 class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
     """Журнал действий сотрудников (только чтение)."""
     queryset = AuditLog.objects.select_related('user').all()
     serializer_class = AuditLogSerializer
+    pagination_class = AuditLogPagination
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['action', 'model_name', 'user']
-    search_fields = ['object_repr', 'model_name', 'user__username', 'user__first_name', 'user__last_name']
+    search_fields = ['object_repr', 'model_name', 'user__username', 'user__first_name',
+                     'user__last_name', 'details__action_label']
     ordering_fields = ['created_at', 'action', 'model_name']
     ordering = ['-created_at']
 
@@ -6725,14 +6756,53 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
         user = self.request.user
         if not user.is_authenticated:
             return AuditLog.objects.none()
+
         # Только админы и директора видят всё
-        try:
-            role = user.userprofile.role
-        except Exception:
-            role = ''
-        if user.is_staff or role in ['admin', 'general_director', 'executive_director', 'technical_director']:
-            return AuditLog.objects.select_related('user').all()
-        return AuditLog.objects.select_related('user').filter(user=user)
+        profile = getattr(user, 'profile', None)
+        role = getattr(profile, 'role', '') or ''
+
+        if user.is_staff or role in ['admin', 'general_director', 'executive_director',
+                                     'technical_director', 'tech_director', 'supervisor']:
+            queryset = AuditLog.objects.select_related('user').all()
+        else:
+            queryset = AuditLog.objects.select_related('user').filter(user=user)
+
+        # Фильтр по периоду: created_at_after / created_at_before (ISO) или date_from / date_to
+        from django.utils.dateparse import parse_datetime, parse_date
+
+        def _parse(value, is_end=False):
+            if not value:
+                return None
+            value = str(value).strip()
+            parsed = parse_datetime(value)
+            if parsed is None:
+                d = parse_date(value)
+                if d is None:
+                    return None
+                parsed = timezone.datetime.combine(d, timezone.datetime.max.time())
+                parsed = timezone.make_aware(parsed)
+            elif timezone.is_naive(parsed):
+                parsed = timezone.make_aware(parsed)
+            if is_end and parsed.hour == 0 and parsed.minute == 0 and parsed.second == 0:
+                parsed = parsed.replace(hour=23, minute=59, second=59, microsecond=999999)
+            return parsed
+
+        after = _parse(self.request.GET.get('created_at_after') or self.request.GET.get('date_from'))
+        before = _parse(self.request.GET.get('created_at_before') or self.request.GET.get('date_to'), is_end=True)
+        if after:
+            queryset = queryset.filter(created_at__gte=after)
+        if before:
+            queryset = queryset.filter(created_at__lte=before)
+
+        # Отдельные фильтры из интерфейса
+        ip = self.request.GET.get('ip_address')
+        if ip:
+            queryset = queryset.filter(ip_address=ip)
+        only_problems = self.request.GET.get('only_unclear')
+        if only_problems in ('1', 'true', 'yes'):
+            queryset = queryset.filter(model_name__in=['Неизвестно', ''])
+
+        return queryset
 
 
 # ══════════════════════════════════════════════════════════════════

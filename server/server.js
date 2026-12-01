@@ -18,6 +18,16 @@ app.use((req, res, next) => {
 // === HTTP proxy (ручной, не обрезает префикс) ===
 function proxyRequest(req, res) {
   const clientHost = req.headers.host || '';
+  // Реальный IP клиента: nginx кладёт его в X-Forwarded-For.
+  // Раньше здесь стояло req.socket.remoteAddress — это адрес самого nginx,
+  // из-за чего в журнале аудита были внутренние IP.
+  const remoteAddr = req.socket.remoteAddress || '';
+  const incomingXff = (req.headers['x-forwarded-for'] || '').toString();
+  const realClientIp = (incomingXff.split(',')[0] || '').trim() || remoteAddr;
+  const forwardedFor = incomingXff
+    ? (remoteAddr ? `${incomingXff}, ${remoteAddr}` : incomingXff)
+    : remoteAddr;
+
   const options = {
     hostname: API_HOST, port: API_PORT, path: req.originalUrl,
     method: req.method,
@@ -29,7 +39,8 @@ function proxyRequest(req, res) {
       host: clientHost,
       'x-forwarded-host': clientHost,
       'x-forwarded-proto': req.headers['x-forwarded-proto'] || 'http',
-      'x-forwarded-for': req.socket.remoteAddress || '',
+      'x-forwarded-for': forwardedFor,
+      'x-real-ip': (req.headers['x-real-ip'] || realClientIp),
     },
     timeout: 300000,
   };

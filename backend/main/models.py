@@ -38,6 +38,9 @@ class AuditLog(models.Model):
     object_repr = models.CharField(max_length=300, blank=True, verbose_name=_('Представление объекта'))
     details = models.JSONField(default=dict, blank=True, verbose_name=_('Детали'))
     ip_address = models.GenericIPAddressField(null=True, blank=True, verbose_name=_('IP-адрес'))
+    path = models.CharField(max_length=255, blank=True, default='', verbose_name=_('URL запроса'))
+    method = models.CharField(max_length=10, blank=True, default='', verbose_name=_('HTTP-метод'))
+    user_agent = models.CharField(max_length=255, blank=True, default='', verbose_name=_('Браузер/клиент'))
     created_at = models.DateTimeField(auto_now_add=True, verbose_name=_('Время'))
 
     class Meta:

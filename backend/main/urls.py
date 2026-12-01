@@ -24,7 +24,7 @@ from .views import (
     AsteriskSipPeerViewSet, AsteriskTrunkViewSet, AsteriskRouteViewSet,
     AsteriskIvrViewSet, AsteriskIvrOptionViewSet,
     AsteriskVoicemailViewSet, AsteriskCallRecordingViewSet,
-    login_view, me_view, refresh_token_view,
+    login_view, me_view, refresh_token_view, logout_view,
     import_clients_excel_view, import_erc_excel_view, import_preview_view,
     convert_excel_view, import_unified_view, import_clients_csv_view, download_sample_csv_view,
     import_beward_ip_view, import_beward_codes_view, import_beward_relink_view, import_xlsx_direct_view, import_xlsx_preview_view,
@@ -109,6 +109,7 @@ router.register(r'return-orders', ReturnOrderViewSet, basename='return-orders')
 
 urlpatterns = [
     path('auth/login/', login_view, name='auth-login'),
+    path('auth/logout/', logout_view, name='auth-logout'),
     path('auth/refresh/', refresh_token_view, name='auth-refresh'),
     path('users/me/', me_view, name='users-me'),
     path('max/webhook/', max_webhook_view, name='max-webhook'),
