@@ -26,6 +26,24 @@ const FIELD_LABELS: Record<string, string> = {
   full_name: 'ФИО', phone: 'Телефон', email: 'Email', password: 'Пароль',
   quantity: 'Количество', cost_price: 'Закупка', sale_price: 'Цена продажи',
   name: 'Название', title: 'Заголовок', reason: 'Причина', amount: 'Сумма',
+  role: 'Роль', username: 'Логин', login: 'Логин', region_id: 'Район',
+  equipment_id: 'Оборудование', building_id: 'Дом', management_company_id: 'УК/ТСЖ',
+  parent_order_id: 'Главная заявка', ordered: 'Заказано', apartment_from: 'Квартиры с',
+  apartment_to: 'Квартиры по', apartures_count: 'Кол-во квартир',
+  apartments_count: 'Кол-во квартир', ip_address: 'IP-адрес', number: 'Номер',
+  is_paid: 'Оплачена', is_warranty: 'Гарантийная', count: 'Количество',
+  period: 'Период', balance: 'Баланс', paid: 'Оплачено', charged: 'Начислено',
+  serial_number: 'Серийный номер', model: 'Модель', is_active: 'Активен',
+  is_dormitory: 'Общежитие', street_type: 'Тип улицы', district: 'Район',
+};
+
+const ROLE_LABELS: Record<string, string> = {
+  admin: 'Администратор', dispatcher: 'Диспетчер', master: 'Мастер',
+  installer: 'Монтажник', engineer: 'Инженер', chief_engineer: 'Главный инженер',
+  supervisor: 'Начальник сервисной службы', tech_director: 'Технический директор',
+  executive_director: 'Исполнительный директор', general_director: 'Генеральный директор',
+  clerk: 'Делопроизводитель', accountant: 'Бухгалтер', cashier: 'Кассир',
+  secretary: 'Секретарь',
 };
 
 const VALUE_LABELS: Record<string, Record<string, string>> = {
@@ -36,14 +54,45 @@ const VALUE_LABELS: Record<string, Record<string, string>> = {
   },
   priority: { low: 'Низкий', medium: 'Средний', high: 'Высокий', urgent: 'Срочный' },
   payment_type: { cash: 'Наличные', cashless: 'Безналичные' },
+  role: ROLE_LABELS,
+  order_type: {
+    repair: 'Ремонт', sale: 'Продажа оборудования', maintenance: 'Сервисное ТО',
+    installation: 'Монтаж', contract_install: 'Договор на монтаж',
+    contract_service: 'Договор на обслуживание', inspection: 'Обследование',
+    connection: 'Подключение',
+  },
 };
 
-const humanValue = (key: string, value: any) => {
-  const map = VALUE_LABELS[key];
-  if (map && typeof value === 'string' && map[value]) return map[value];
+/** «master_id» → «Мастер»; неизвестные ключи приводим к читаемому виду */
+const humanKey = (key: string): string => {
+  if (FIELD_LABELS[key]) return FIELD_LABELS[key];
+  if (key.endsWith('_id')) {
+    const base = key.slice(0, -3);
+    return FIELD_LABELS[base] ? `ID: ${FIELD_LABELS[base]}` : `ID: ${base}`;
+  }
+  return key.replace(/_/g, ' ');
+};
+
+/** Значение поля → читаемый текст: даты, роли, статусы, массивы */
+const humanValue = (key: string, value: any): string => {
+  if (value === null || value === undefined || value === '') return '—';
   if (typeof value === 'boolean') return value ? 'да' : 'нет';
-  if (Array.isArray(value)) return value.join(', ');
-  return String(value ?? '');
+  if (Array.isArray(value)) return value.length ? value.join(', ') : '—';
+  if (typeof value === 'object') return JSON.stringify(value);
+
+  const text = String(value);
+  const dict = VALUE_LABELS[key];
+  if (dict && dict[text]) return dict[text];
+  if (key.endsWith('_id') && /^\d+$/.test(text)) return `#${text}`;
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text)) {
+    const d = dayjs(text);
+    return d.isValid() ? d.format('DD.MM.YYYY HH:mm') : text;
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    const d = dayjs(text);
+    return d.isValid() ? d.format('DD.MM.YYYY') : text;
+  }
+  return text.length > 140 ? `${text.slice(0, 140)}…` : text;
 };
 
 const isMobileAgent = (ua?: string) => /okhttp|expo|reactnative|react-native|cfnetwork|darwin/i.test(ua || '');
@@ -92,74 +141,98 @@ const AuditLogPage: React.FC = () => {
       .catch(() => setUsers([]));
   }, []);
 
+  const DETAIL_IGNORED = ['changes', 'action_label', 'subaction', 'object_id', 'count'];
+
   const renderChanges = (r: any) => {
-    const changes = r.details?.changes || {};
-    const keys = Object.keys(changes);
-    if (!keys.length) {
-      const snap = Object.entries(r.details || {}).filter(([k]) =>
-        !['changes', 'action_label', 'subaction', 'object_id', 'count'].includes(k)
-      );
-      if (!snap.length) return <Text type="secondary">—</Text>;
-      return (
-        <span style={{ fontSize: 12 }}>
-          {snap.slice(0, 3).map(([k, v]) => (
-            <Tag key={k} style={{ marginBottom: 2 }}>
-              {FIELD_LABELS[k] || k}: <b>{humanValue(k, v)}</b>
-            </Tag>
-          ))}
-        </span>
-      );
-    }
+    const details = r.details || {};
+    const changes = details.changes || {};
+    const snapshot = Object.entries(details).filter(([k]) => !DETAIL_IGNORED.includes(k));
+    const items: [string, any][] = Object.keys(changes).length
+      ? Object.entries(changes)
+      : snapshot;
+
+    if (!items.length) return <Text type="secondary">—</Text>;
+
     return (
-      <span style={{ fontSize: 12 }}>
-        {keys.slice(0, 3).map(k => (
-          <Tag key={k} color="blue" style={{ marginBottom: 2 }}>
-            {FIELD_LABELS[k] || k}: <b>{humanValue(k, changes[k])}</b>
-          </Tag>
+      <div style={{ fontSize: 12, lineHeight: 1.5, maxWidth: 360 }}>
+        {items.slice(0, 2).map(([k, v]) => (
+          <div key={k} style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            <Text type="secondary">{humanKey(k)}: </Text>
+            <Text strong>{humanValue(k, v)}</Text>
+          </div>
         ))}
-        {keys.length > 3 && <Text type="secondary" style={{ fontSize: 11 }}>+{keys.length - 3}…</Text>}
-      </span>
+        {items.length > 2 && (
+          <Text type="secondary" style={{ fontSize: 11 }}>+{items.length - 2} ещё</Text>
+        )}
+      </div>
     );
   };
 
   const expandedRowRender = (r: any) => {
-    const changes = r.details?.changes || {};
-    const keys = Object.keys(changes);
-    const rest = Object.entries(r.details || {}).filter(([k]) =>
-      !['changes', 'action_label', 'subaction', 'object_id'].includes(k)
+    const details = r.details || {};
+    const changes = details.changes || {};
+    const snapshot = Object.entries(details).filter(([k]) => !DETAIL_IGNORED.includes(k));
+    const changeKeys = Object.keys(changes);
+
+    const tile = ([k, v]: [string, any], idx: number) => (
+      <div
+        key={`${k}-${idx}`}
+        style={{ background: '#fafafa', border: '1px solid #f0f0f0', borderRadius: 6, padding: '6px 8px' }}
+      >
+        <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 2 }}>{humanKey(k)}</div>
+        <div style={{ fontSize: 12, wordBreak: 'break-word' }}>{humanValue(k, v)}</div>
+      </div>
     );
+
     return (
-      <div style={{ fontSize: 12, padding: '4px 8px' }}>
-        <Space size={16} wrap style={{ marginBottom: 8 }}>
-          <Text type="secondary">Запрос: <Text code>{r.method || '—'} {r.path || '—'}</Text></Text>
-          <Text type="secondary">Клиент: {isMobileAgent(r.user_agent) ? '📱 приложение' : '💻 браузер'}</Text>
-          {r.object_id && <Text type="secondary">ID объекта: <Text code>{r.object_id}</Text></Text>}
+      <div style={{ padding: '6px 10px' }}>
+        <Space size={[16, 4]} wrap style={{ marginBottom: 10 }}>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            Запрос: <Text code style={{ fontSize: 11 }}>{r.method || '—'} {r.path || '—'}</Text>
+          </Text>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {isMobileAgent(r.user_agent) ? '📱 мобильное приложение' : '💻 веб-браузер'}
+          </Text>
+          {r.object_id && (
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              ID объекта: <Text code style={{ fontSize: 11 }}>{r.object_id}</Text>
+            </Text>
+          )}
         </Space>
-        {keys.length > 0 && (
+
+        {changeKeys.length > 0 && (
           <>
-            <Text strong>Изменённые поля:</Text>
-            <div style={{ marginTop: 6 }}>
-              {keys.map(k => (
-                <div key={k} style={{ padding: '2px 0' }}>
-                  <Text strong>{FIELD_LABELS[k] || k}:</Text>{' '}
-                  <Text>{humanValue(k, changes[k])}</Text>
-                </div>
-              ))}
+            <Text strong style={{ fontSize: 13 }}>Что изменили</Text>
+            <div style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
+              gap: 6, margin: '6px 0 12px',
+            }}>
+              {Object.entries(changes).map(tile)}
             </div>
           </>
         )}
-        {rest.length > 0 && (
-          <div style={{ marginTop: 8 }}>
-            <Text strong>Снимок объекта:</Text>{' '}
-            {rest.map(([k, v]) => (
-              <Tag key={k} style={{ marginBottom: 2 }}>{FIELD_LABELS[k] || k}: {humanValue(k, v)}</Tag>
-            ))}
-          </div>
+
+        {snapshot.length > 0 && (
+          <>
+            <Text strong style={{ fontSize: 13 }}>Данные объекта</Text>
+            <div style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
+              gap: 6, marginTop: 6,
+            }}>
+              {snapshot.map(tile)}
+            </div>
+          </>
         )}
-        {rest.length === 0 && keys.length === 0 && <Text type="secondary">Подробностей нет</Text>}
+
+        {changeKeys.length === 0 && snapshot.length === 0 && (
+          <Text type="secondary">Подробностей нет</Text>
+        )}
+
         {r.user_agent && (
-          <div style={{ marginTop: 8 }}>
-            <Text type="secondary" style={{ fontSize: 11 }}>{r.user_agent}</Text>
+          <div style={{ marginTop: 10, fontSize: 11, color: '#bfbfbf', wordBreak: 'break-all' }}>
+            {r.user_agent}
           </div>
         )}
       </div>
@@ -167,35 +240,55 @@ const AuditLogPage: React.FC = () => {
   };
 
   const columns = [
-    { title: 'Время', dataIndex: 'created_at', key: 'time', width: 165,
-      render: (v: string) => <Text style={{ fontFamily: 'monospace', fontSize: 12 }}>{dayjs(v).format('DD.MM.YYYY HH:mm:ss')}</Text>,
-    },
-    { title: 'Сотрудник', dataIndex: 'user_name', key: 'user', width: 170,
-      render: (v: string) => <Space size={4}><UserOutlined /><Text strong>{v}</Text></Space>,
-    },
-    { title: 'Действие', dataIndex: 'action_display', key: 'action', width: 150,
-      render: (v: string, r: any) => (
-        <span>
-          <Tag color={actionColors[r.action] || 'default'}>{v}</Tag>
-          {r.action_label && (
-            <div style={{ fontSize: 11, color: '#888', marginTop: 2 }}>{r.action_label}</div>
-          )}
-        </span>
+    { title: 'Время', dataIndex: 'created_at', key: 'time', width: 155,
+      render: (v: string) => (
+        <Text style={{ fontFamily: 'monospace', fontSize: 12, whiteSpace: 'nowrap' }}>
+          {dayjs(v).format('DD.MM.YYYY HH:mm:ss')}
+        </Text>
       ),
     },
-    { title: 'Объект', dataIndex: 'model_name', key: 'model', width: 190,
+    { title: 'Сотрудник', dataIndex: 'user_name', key: 'user', width: 165,
+      render: (v: string) => (
+        <Space size={4} style={{ whiteSpace: 'nowrap' }}>
+          <UserOutlined /><Text strong>{v}</Text>
+        </Space>
+      ),
+    },
+    { title: 'Действие', dataIndex: 'action_display', key: 'action', width: 175,
       render: (v: string, r: any) => (
-        <span>
-          <Tag color={v && v !== 'Неизвестно' ? 'default' : 'red'}>{v || '—'}</Tag>
-          {r.object_repr && <div style={{ fontSize: 12, marginTop: 2 }}>{r.object_repr}</div>}
-        </span>
+        <div>
+          <Tag color={actionColors[r.action] || 'default'} style={{ marginBottom: 2 }}>{v}</Tag>
+          {r.action_label && (
+            <div style={{ fontSize: 11, color: '#8c8c8c', lineHeight: 1.3 }}>{r.action_label}</div>
+          )}
+        </div>
+      ),
+    },
+    { title: 'Объект', dataIndex: 'model_name', key: 'model', width: 200,
+      render: (v: string, r: any) => (
+        <div>
+          <Tag color={v && v !== 'Неизвестно' ? 'default' : 'red'} style={{ marginBottom: 2 }}>
+            {v || '—'}
+          </Tag>
+          {r.object_repr && (
+            <div
+              title={r.object_repr}
+              style={{
+                fontSize: 12, lineHeight: 1.3, maxWidth: 185,
+                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+              }}
+            >
+              {r.object_repr}
+            </div>
+          )}
+        </div>
       ),
     },
     { title: 'Что изменили', key: 'changes', render: (_: any, r: any) => renderChanges(r) },
-    { title: 'IP', dataIndex: 'ip_address', key: 'ip', width: 135,
+    { title: 'IP', dataIndex: 'ip_address', key: 'ip', width: 125,
       render: (v: string, r: any) => v ? (
         <Tooltip title={isMobileAgent(r.user_agent) ? 'Мобильное приложение' : 'Веб-браузер'}>
-          <Space size={4}>
+          <Space size={4} style={{ whiteSpace: 'nowrap' }}>
             <Text>{isMobileAgent(r.user_agent) ? '📱' : '💻'}</Text>
             <Text code style={{ fontSize: 11 }}>{v}</Text>
           </Space>

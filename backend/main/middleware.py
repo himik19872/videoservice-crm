@@ -65,6 +65,11 @@ SUBACTIONS = {
     'logout': ('logout', 'Выход из системы'),
     'set_management_company': ('update', 'Смена УК/ТСЖ'),
     'stats': ('other', 'Просмотр статистики'),
+    'update_all_gps': ('other', 'Обновление GPS мастеров'),
+    'refresh': ('other', 'Обновление токена'),
+    'test_push': ('other', 'Тестовое уведомление'),
+    'send': ('other', 'Отправка сообщения'),
+    'sync': ('other', 'Синхронизация'),
 }
 
 # Понятные названия моделей по URL-префиксу

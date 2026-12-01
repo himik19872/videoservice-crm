@@ -4300,7 +4300,8 @@ def login_view(request):
             user, 'login', 'Авторизация',
             object_repr=user.get_full_name() or user.username,
             object_id=user.id,
-            details={'username': user.username, 'role': getattr(profile, 'role', '')},
+            details={'username': user.username, 'role': getattr(profile, 'role', ''),
+                     'action_label': 'Вход в систему'},
             request=request,
         )
     except Exception:
