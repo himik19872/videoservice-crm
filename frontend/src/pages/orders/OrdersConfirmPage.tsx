@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Table, Tag, Button, Space, Typography, Card, message, Modal, Input } from 'antd';
-import { CheckOutlined, UndoOutlined, EyeOutlined, PhoneOutlined } from '@ant-design/icons';
+import { CheckOutlined, UndoOutlined, EyeOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import api from '../../services/api';
 import type { Order } from '../../types';
@@ -105,35 +105,15 @@ const OrdersConfirmPage: React.FC = () => {
       ),
     },
     {
-      title: 'Клиент',
-      key: 'client',
-      width: 150,
-      render: (_: any, record: Order) => record.client_info?.full_name || record.client?.full_name || '-',
-    },
-    {
-      title: 'Телефон',
-      key: 'phone',
-      width: 140,
-      render: (_: any, record: Order) => {
-        const phone = record.client_info?.phone || record.client?.phone || '';
-        return phone ? (
-          <Space>
-            <PhoneOutlined />
-            <span>{phone}</span>
-          </Space>
-        ) : '-';
-      },
-    },
-    {
       title: 'Мастер',
       key: 'master',
-      width: 150,
+      width: 130,
       render: (_: any, record: Order) => record.master_info?.full_name || record.master?.full_name || '-',
     },
     {
       title: 'Район',
       key: 'region',
-      width: 100,
+      width: 90,
       render: (_: any, record: Order) => record.region_info?.name || record.region?.name || '-',
     },
     {
@@ -177,7 +157,8 @@ const OrdersConfirmPage: React.FC = () => {
     {
       title: 'Действия',
       key: 'actions',
-      width: 200,
+      width: 190,
+      fixed: 'right' as const,
       render: (_: any, record: Order) => (
         <Space>
           <Button
@@ -217,7 +198,8 @@ const OrdersConfirmPage: React.FC = () => {
           dataSource={orders}
           rowKey="id"
           loading={loading}
-          scroll={{ x: 1500 }}
+          scroll={{ x: 1250 }}
+          size="small"
           pagination={{ pageSize: 20 }}
           locale={{ emptyText: 'Нет заявок, ожидающих подтверждения' }}
         />
