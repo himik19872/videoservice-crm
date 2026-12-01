@@ -62,6 +62,9 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   const [commentModal, setCommentModal] = useState(false);
   const [commentText, setCommentText] = useState('');
   const [pendingStatus, setPendingStatus] = useState('');
+  // Просроченная заявка: причина просрочки обязательна
+  const [requireLateReason, setRequireLateReason] = useState(false);
+  const [lateReasonText, setLateReasonText] = useState('');
 
   // Состояние для модалки «Отчитаться об использовании материалов»
   const [usageModal, setUsageModal] = useState<any>(null); // io
@@ -318,10 +321,20 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   };
 
   const changeStatus = async (status: string, notes = '') => {
+    // Просроченную заявку нельзя закрыть без причины просрочки (регламент)
+    if (status === 'completed' && order?.sla_state === 'overdue') {
+      setPendingStatus(status);
+      setCommentText(notes || '');
+      setLateReasonText('');
+      setRequireLateReason(true);
+      setCommentModal(true);
+      return;
+    }
     // Для завершения и паузы комментарий обязателен (требование бэкенда)
     if ((status === 'completed' || status === 'paused') && (!notes || !notes.trim())) {
       setPendingStatus(status);
       setCommentText('');
+      setRequireLateReason(false);
       setCommentModal(true);
       return;
     }
@@ -329,7 +342,7 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
     await doChangeStatus(status, notes.trim());
   };
 
-  const doChangeStatus = async (status: string, notes: string) => {
+  const doChangeStatus = async (status: string, notes: string, lateReason = '') => {
     if (!order) return;
     if (statusSavingRef.current) return; // не запускаем параллельные смены статуса
 
@@ -369,7 +382,7 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         await addPendingAction({
           method: 'PATCH',
           url: `/orders/${id}/`,
-          body: { status, notes, ...gps },
+          body: { status, notes, late_reason: lateReason || undefined, ...gps },
           description: `Смена статуса на "${statusLabels[status]}" для заявки ${order?.number}`,
         });
         Alert.alert('Сохранено офлайн', 'Изменение будет отправлено при восстановлении связи');
@@ -378,6 +391,7 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
 
       const payload: any = { status, ...gps };
       if (notes) payload.notes = notes;
+      if (lateReason) payload.late_reason = lateReason;
 
       try {
         const res = await api.patch(`/orders/${id}/`, payload, { timeout: 30000 });
@@ -396,7 +410,18 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         throw err;
       }
     } catch (error: any) {
-      const errMsg = error?.response?.data?.error || 'Не удалось изменить статус';
+      const data = error?.response?.data;
+      // Сервер требует причину просрочки — открываем окно с полем причины
+      if (data?.require_late_reason) {
+        setPendingStatus('completed');
+        setCommentText(notes);
+        setLateReasonText('');
+        setRequireLateReason(true);
+        setCommentModal(true);
+        Alert.alert('⚠️ Заявка просрочена', data.error || 'Укажите причину просрочки');
+        return;
+      }
+      const errMsg = data?.error || 'Не удалось изменить статус';
       Alert.alert('Ошибка', errMsg);
     } finally {
       statusSavingRef.current = false;
@@ -553,6 +578,48 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
           </Text>
         </TouchableOpacity>
       )}
+
+      {/* Регламентный срок выполнения */}
+      {order.sla_due_at && (() => {
+        const state = order.sla_state || 'none';
+        const colors: Record<string, { bg: string; border: string; text: string }> = {
+          ok: { bg: '#f6ffed', border: '#52c41a', text: '#237804' },
+          warning: { bg: '#fffbe6', border: '#faad14', text: '#ad6800' },
+          overdue: { bg: '#fff1f0', border: '#f5222d', text: '#a8071a' },
+          done: { bg: '#f6ffed', border: '#52c41a', text: '#237804' },
+          done_late: { bg: '#fff2e8', border: '#fa541c', text: '#ad2102' },
+          cancelled: { bg: '#f5f5f5', border: '#bfbfbf', text: '#595959' },
+          none: { bg: '#f5f5f5', border: '#bfbfbf', text: '#595959' },
+        };
+        const labels: Record<string, string> = {
+          ok: '🟢 В срок', warning: '🟠 Мало времени', overdue: '🔴 ПРОСРОЧЕНА',
+          done: '✅ Выполнена в срок', done_late: '⚠️ Выполнена с опозданием',
+          cancelled: 'Отменена', none: '—',
+        };
+        const c = colors[state] || colors.none;
+        const left = order.sla_left_hours;
+        const due = new Date(order.sla_due_at).toLocaleString('ru-RU', {
+          day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
+        });
+        return (
+          <View style={[styles.slaBlock, { backgroundColor: c.bg, borderColor: c.border }]}>
+            <Text style={{ color: c.text, fontWeight: '700', fontSize: 13 }}>
+              {labels[state]} · до {due}
+            </Text>
+            <Text style={{ color: c.text, fontSize: 12, marginTop: 2 }}>
+              {left != null
+                ? (left >= 0 ? `Осталось ${left} раб. ч` : `Просрочка ${Math.abs(left)} раб. ч`)
+                : 'Срок не рассчитан'}
+              {order.sla_hours != null ? ` · норматив ${order.sla_hours} раб. ч` : ''}
+            </Text>
+            {!!order.late_reason && (
+              <Text style={{ color: c.text, fontSize: 12, marginTop: 4 }}>
+                Причина просрочки: {order.late_reason}
+              </Text>
+            )}
+          </View>
+        );
+      })()}
 
       {/* Время визита клиента */}
       {(order.client_available_from || order.client_available_to) && (
@@ -1168,13 +1235,42 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         <View style={styles.modalOverlay}>
           <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
             <Text style={[styles.modalTitle, { color: theme.text }]}>
-              {pendingStatus === 'paused' ? '⏸️ Причина паузы' : '📝 Комментарий обязателен'}
+              {requireLateReason
+                ? '⚠️ Заявка просрочена'
+                : pendingStatus === 'paused' ? '⏸️ Причина паузы' : '📝 Комментарий обязателен'}
             </Text>
             <Text style={[styles.modalSubtitle, { color: theme.textSecondary }]}>
-              {pendingStatus === 'paused'
-                ? `Укажите причину паузы по заявке #${order?.number}`
-                : `Опишите выполненные работы для заявки #${order?.number}`}
+              {requireLateReason
+                ? `Срок по заявке #${order?.number} истёк (просрочка ${Math.abs(order?.sla_left_hours || 0)} раб. ч). Опишите, почему не успели.`
+                : pendingStatus === 'paused'
+                  ? `Укажите причину паузы по заявке #${order?.number}`
+                  : `Опишите выполненные работы для заявки #${order?.number}`}
             </Text>
+            {requireLateReason && (
+              <>
+                <Text style={{ color: '#a8071a', fontWeight: '700', fontSize: 13, marginBottom: 4 }}>
+                  Причина просрочки *
+                </Text>
+                <TextInput
+                  style={[styles.modalInput, {
+                    backgroundColor: theme.inputBg,
+                    borderColor: '#f5222d',
+                    color: theme.text,
+                  }]}
+                  placeholder="Например: не было доступа в квартиру, ждали запчасть..."
+                  placeholderTextColor={theme.textTertiary}
+                  value={lateReasonText}
+                  onChangeText={setLateReasonText}
+                  multiline
+                  numberOfLines={3}
+                  textAlignVertical="top"
+                  autoFocus
+                />
+                <Text style={{ color: theme.textSecondary, fontWeight: '700', fontSize: 13, marginBottom: 4 }}>
+                  Что сделано *
+                </Text>
+              </>
+            )}
             <TextInput
               style={[styles.modalInput, {
                 backgroundColor: theme.inputBg,
@@ -1190,24 +1286,35 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
               multiline
               numberOfLines={4}
               textAlignVertical="top"
-              autoFocus
+              autoFocus={!requireLateReason}
             />
             <View style={styles.modalButtons}>
               <TouchableOpacity
                 style={[styles.modalBtn, { backgroundColor: theme.border }]}
-                onPress={() => { setCommentModal(false); setCommentText(''); }}
+                onPress={() => {
+                  setCommentModal(false);
+                  setCommentText('');
+                  setLateReasonText('');
+                  setRequireLateReason(false);
+                }}
               >
                 <Text style={[styles.modalBtnText, { color: theme.text }]}>Отмена</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.modalBtn, { backgroundColor: '#52c41a', opacity: commentText.trim() ? 1 : 0.5 }]}
+                style={[styles.modalBtn, {
+                  backgroundColor: '#52c41a',
+                  opacity: (commentText.trim() && (!requireLateReason || lateReasonText.trim())) ? 1 : 0.5,
+                }]}
                 onPress={() => {
-                  if (commentText.trim()) {
-                    doChangeStatus(pendingStatus, commentText.trim());
+                  const canSubmit = commentText.trim() && (!requireLateReason || lateReasonText.trim());
+                  if (canSubmit) {
+                    doChangeStatus(pendingStatus, commentText.trim(), lateReasonText.trim());
                     setCommentText('');
+                    setLateReasonText('');
+                    setRequireLateReason(false);
                   }
                 }}
-                disabled={!commentText.trim()}
+                disabled={!(commentText.trim() && (!requireLateReason || lateReasonText.trim()))}
               >
                 <Text style={styles.modalBtnTextWhite}>
                   {pendingStatus === 'paused' ? '⏸️ На паузу' : '✅ Завершить'}
@@ -1238,6 +1345,7 @@ const styles = StyleSheet.create({
   desc: { fontSize: 14, padding: 12, borderRadius: 8, marginBottom: 12 },
   navHint: { fontSize: 11, marginBottom: 4 },
   sameAddressBanner: { borderWidth: 1, borderRadius: 8, padding: 10, marginTop: 10, marginBottom: 2 },
+  slaBlock: { borderWidth: 1, borderLeftWidth: 4, borderRadius: 8, padding: 10, marginTop: 10 },
   financeRow: { padding: 12, borderRadius: 8, marginBottom: 12, elevation: 1 },
   costLabel: { fontSize: 14, marginBottom: 2 },
   paymentType: { fontSize: 12, marginBottom: 2 },

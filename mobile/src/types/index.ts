@@ -80,6 +80,13 @@ export interface Order {
   deadline?: string | null;
   completed_at?: string;
   confirmed_at?: string;
+  // Регламентные сроки (SLA)
+  sla_due_at?: string | null;
+  sla_state?: 'ok' | 'warning' | 'overdue' | 'done' | 'done_late' | 'cancelled' | 'none';
+  sla_left_hours?: number | null;
+  sla_hours?: number;
+  late_reason?: string;
+  created_by_name?: string;
   history?: OrderHistory[];
 }
 

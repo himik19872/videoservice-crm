@@ -474,6 +474,7 @@ class OrderSerializer(serializers.ModelSerializer):
             'management_company_id', 'management_company_name',
             'is_problem', 'problem_reason', 'problem_at', 'problem_by', 'problem_by_name',
             'created_by', 'created_by_name', 'sla_due_at', 'sla_state', 'sla_left_hours', 'sla_hours',
+            'late_reason',
             'created_at', 'updated_at'
         ]
         read_only_fields = [
@@ -747,7 +748,7 @@ class OrderStatusUpdateSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Order
-        fields = ['status', 'notes', 'master_id', 'cost', 'payment_type']
+        fields = ['status', 'notes', 'master_id', 'cost', 'payment_type', 'late_reason']
 
 
 class OrderUpdateSerializer(OrderStatusUpdateSerializer):

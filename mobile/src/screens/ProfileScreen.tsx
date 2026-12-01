@@ -7,6 +7,7 @@ import * as ImagePicker from 'expo-image-picker';
 import api, { getServerBaseUrl } from '../services/api';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../contexts/AuthContext';
+import { canViewAllOrders } from '../utils/access';
 
 const ROLE_NAMES: Record<string, string> = {
   admin: 'Администратор',
@@ -25,7 +26,7 @@ const ROLE_NAMES: Record<string, string> = {
   secretary: 'Секретарь',
 };
 
-const ProfileScreen: React.FC = () => {
+const ProfileScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
   const { theme } = useTheme();
   const { user } = useAuth();
   const [profile, setProfile] = useState<any>(null);
@@ -153,6 +154,15 @@ const ProfileScreen: React.FC = () => {
           {uploading ? 'Загрузка фото…' : '📷 Изменить фото'}
         </Text>
       </TouchableOpacity>
+
+      {canViewAllOrders(user) && (
+        <TouchableOpacity
+          style={[styles.photoBtn, { borderColor: '#52c41a', backgroundColor: '#f6ffed' }]}
+          onPress={() => navigation.navigate('Statistics')}
+        >
+          <Text style={{ color: '#237804', fontWeight: '700' }}>📈 Статистика и сроки</Text>
+        </TouchableOpacity>
+      )}
 
       <Text style={[styles.hint, { color: theme.textTertiary }]}>
         Нажмите на фото, чтобы обновить его. Пароль меняет администратор.

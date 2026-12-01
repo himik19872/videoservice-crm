@@ -1215,6 +1215,21 @@ class OrderViewSet(viewsets.ModelViewSet):
                         {'error': 'Для этой заявки требуется фото/видео отчёт. Прикрепите файлы перед завершением.'},
                         status=status.HTTP_400_BAD_REQUEST
                     )
+                # Регламент: просроченную заявку мастер закрывает только с причиной
+                late_reason = (request.data.get('late_reason') or '').strip()
+                if not late_reason and not user.is_staff:
+                    try:
+                        from . import sla as sla_module
+                        due = sla_module.ensure_due_at(instance)
+                        if due and timezone.now() > due:
+                            hours_late = round(sla_module.working_hours_between(due, timezone.now()), 1)
+                            return Response({
+                                'error': f'Заявка просрочена на {hours_late} раб. ч. Укажите причину просрочки.',
+                                'require_late_reason': True,
+                                'hours_late': hours_late,
+                            }, status=status.HTTP_400_BAD_REQUEST)
+                    except Exception:
+                        pass
 
         order = serializer.save()
 
@@ -1246,7 +1261,7 @@ class OrderViewSet(viewsets.ModelViewSet):
                 changed_by=request.user,
                 old_status=old_status,
                 new_status=order.status,
-                notes=notes,
+                notes=(notes + (f'\n⏰ Причина просрочки: {order.late_reason}' if order.late_reason else '')).strip(),
                 master_lat=master_lat,
                 master_lon=master_lon,
             )
@@ -2632,6 +2647,21 @@ class ReportViewSet(viewsets.ModelViewSet):
             for o in orders_done if o.completed_at
         ]
 
+        # Причины просрочек — для разбора регламента
+        late_reasons = []
+        for o in orders_done:
+            if o.sla_due_at and o.completed_at and o.completed_at > o.sla_due_at:
+                late_reasons.append({
+                    'id': o.id,
+                    'number': o.number,
+                    'priority': o.priority,
+                    'master_name': str(o.master) if o.master_id else '',
+                    'reason': (o.late_reason or '').strip() or '— не указана —',
+                    'hours_late': round(sla_module.working_hours_between(o.sla_due_at, o.completed_at, cfg), 1),
+                    'completed_at': o.completed_at.isoformat(),
+                })
+        late_reasons.sort(key=lambda r: -r['hours_late'])
+
         summary = {
             'created': len(orders_created),
             'done': total_done,
@@ -2645,6 +2675,7 @@ class ReportViewSet(viewsets.ModelViewSet):
             'on_time_percent': round((total_done - total_late) / total_done * 100, 1) if total_done else None,
             'avg_accept_hours': round(sum(accept_all) / len(accept_all), 1) if accept_all else None,
             'avg_completion_hours': round(sum(work_all) / len(work_all), 1) if work_all else None,
+            'late_without_reason': sum(1 for r in late_reasons if r['reason'].startswith('—')),
         }
 
         return Response({
@@ -2662,6 +2693,7 @@ class ReportViewSet(viewsets.ModelViewSet):
             'top_dispatchers': dispatchers[:5],
             'sla_by_priority': list(by_priority.values()),
             'overdue_orders': overdue_orders,
+            'late_reasons': late_reasons[:20],
         })
 
 

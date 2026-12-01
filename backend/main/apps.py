@@ -11,6 +11,30 @@ class MainConfig(AppConfig):
         import sys
         if any('daphne' in a for a in sys.argv):
             _start_telegram_poller()
+            _start_sla_reminder_loop()
+
+
+def _start_sla_reminder_loop():
+    """Раз в 5 минут проверяем заявки с истекающим регламентным сроком."""
+    import threading
+    import time
+
+    def loop():
+        from main.sla_notifications import send_sla_reminders
+
+        time.sleep(45)  # даём приложению подняться после рестарта
+        while True:
+            try:
+                stats = send_sla_reminders()
+                if stats['sent']:
+                    print(f'[SLA] Напоминаний отправлено: {stats["sent"]} '
+                          f'(получателей: {stats["recipients"]})')
+            except Exception as e:
+                print('[SLA] Ошибка напоминаний:', e)
+            time.sleep(300)
+
+    t = threading.Thread(target=loop, daemon=True, name='sla-reminders')
+    t.start()
 
 
 def _start_telegram_poller():

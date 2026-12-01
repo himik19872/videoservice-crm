@@ -25,6 +25,7 @@ import MessagesScreen from './src/screens/MessagesScreen';
 import ServerSetupScreen from './src/screens/ServerSetupScreen';
 import WikiScreen from './src/screens/WikiScreen';
 import ProfileScreen from './src/screens/ProfileScreen';
+import StatisticsScreen from './src/screens/StatisticsScreen';
 
 const Stack = createNativeStackNavigator();
 
@@ -188,6 +189,15 @@ function AppStack() {
         component={ProfileScreen as any}
         options={{
           title: '👤 Профиль',
+          headerStyle,
+          headerTintColor,
+        }}
+      />
+      <Stack.Screen
+        name="Statistics"
+        component={StatisticsScreen as any}
+        options={{
+          title: '📈 Статистика',
           headerStyle,
           headerTintColor,
         }}

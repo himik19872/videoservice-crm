@@ -462,6 +462,41 @@ const ReportsPage: React.FC = () => {
                       />
                     </>
                   )}
+
+                  {statData.late_reasons?.length > 0 && (
+                    <>
+                      <Title level={4}>📝 Причины просрочек (закрытые с опозданием)</Title>
+                      <Table
+                        dataSource={statData.late_reasons}
+                        rowKey="id"
+                        size="small"
+                        pagination={{ pageSize: 10, size: 'small' }}
+                        columns={[
+                          {
+                            title: 'Номер', dataIndex: 'number', key: 'number', width: 150,
+                            render: (v: string, r: any) => <Link to={`/orders/${r.id}`}>{v}</Link>,
+                          },
+                          { title: 'Мастер', dataIndex: 'master_name', key: 'master', width: 170 },
+                          {
+                            title: 'Причина',
+                            dataIndex: 'reason',
+                            key: 'reason',
+                            render: (v: string) => (
+                              <span style={{ fontSize: 12, color: v.startsWith('—') ? '#bfbfbf' : undefined }}>{v}</span>
+                            ),
+                          },
+                          {
+                            title: 'Опоздание, раб. ч', dataIndex: 'hours_late', key: 'late', width: 150,
+                            render: (v: number) => <Tag color="volcano">{v} ч</Tag>,
+                          },
+                          {
+                            title: 'Закрыта', dataIndex: 'completed_at', key: 'completed', width: 130,
+                            render: (v: string) => (v ? dayjs(v).format('DD.MM HH:mm') : '—'),
+                          },
+                        ]}
+                      />
+                    </>
+                  )}
                 </>
               )}
             </Spin>
