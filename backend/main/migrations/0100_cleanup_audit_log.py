@@ -14,19 +14,32 @@ import re
 from django.db import migrations
 
 
-INTERNAL_IPS = {'127.0.0.1', '::1', '0.0.0.0', 'localhost'}
+INTERNAL_IPS = {'127.0.0.1', '::1', '0.0.0.0'}
 
 
 def is_internal_ip(value):
     if not value:
         return False
     value = str(value)
-    if value in INTERNAL_IPS:
+    if value in INTERNAL_IPS or value == 'localhost':
         return True
     # Docker / локальные сети прокси
     if re.match(r'^172\.(1[6-9]|2\d|3[01])\.', value):
         return True
     return False
+
+
+def valid_ips(values):
+    """Фильтр только по корректным IP: поле ip_address в Postgres имеет тип inet."""
+    import ipaddress
+    result = []
+    for value in values:
+        try:
+            ipaddress.ip_address(str(value))
+            result.append(str(value))
+        except ValueError:
+            continue
+    return result
 
 
 def detect_model(details, object_repr):
@@ -62,9 +75,11 @@ def fix_old_entries(apps, schema_editor):
         if update:
             AuditLog.objects.filter(pk=log.pk).update(**update)
 
-    # Остальным «внутренним» IP тоже не место в журнале
-    for value in list(INTERNAL_IPS) + ['172.17.0.1', '172.18.0.1', '172.19.0.1', '172.20.0.1']:
-        AuditLog.objects.filter(ip_address=value).update(ip_address=None)
+    # Остальным «внутренним» IP тоже не место в журнале.
+    # Важно: в Postgres поле имеет тип inet — сравнивать можно только с корректными адресами.
+    internal = ['127.0.0.1', '::1', '0.0.0.0',
+                '172.17.0.1', '172.18.0.1', '172.19.0.1', '172.20.0.1']
+    AuditLog.objects.filter(ip_address__in=valid_ips(internal)).update(ip_address=None)
 
 
 def noop(apps, schema_editor):
