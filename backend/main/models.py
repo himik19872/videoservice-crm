@@ -400,6 +400,7 @@ class UserProfile(models.Model):
     shift_started_at = models.DateTimeField(null=True, blank=True, verbose_name=_('Смена начата'))
     # JSON-поле с персональными правами (переопределяет/расширяет базовые права роли)
     permissions = models.JSONField(default=dict, blank=True, verbose_name=_('Персональные права'))
+    photo = models.ImageField(upload_to='users/', null=True, blank=True, verbose_name=_('Фото сотрудника'))
 
     class Meta:
         verbose_name = _('Профиль пользователя')

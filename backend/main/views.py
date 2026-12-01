@@ -1056,6 +1056,33 @@ class OrderViewSet(viewsets.ModelViewSet):
             'normalized': normalized, 'cached': False,
         })
 
+    @action(detail=True, methods=['get'])
+    def same_address(self, request, pk=None):
+        """Другие заявки по тому же дому — предупреждение мастеру."""
+        order = self.get_object()
+        qs = Order.objects.exclude(id=order.id).exclude(status__in=['cancelled', 'confirmed'])
+
+        if order.building_id:
+            qs = qs.filter(building_id=order.building_id)
+        elif order.address:
+            qs = qs.filter(address__iexact=order.address.strip())
+        else:
+            return Response({'count': 0, 'orders': []})
+
+        total = qs.count()
+        items = []
+        for o in qs.select_related('master__user').order_by('-created_at')[:20]:
+            items.append({
+                'id': o.id,
+                'number': o.number,
+                'status': o.status,
+                'status_display': o.get_status_display(),
+                'apartment': o.apartment,
+                'master_name': (o.master.user.get_full_name() or o.master.user.username) if o.master else '',
+                'created_at': o.created_at.isoformat(),
+            })
+        return Response({'count': total, 'orders': items})
+
     def get_queryset(self):
         queryset = Order.objects.all()
         user = self.request.user
@@ -3313,6 +3340,22 @@ class UserProfileViewSet(viewsets.ModelViewSet):
     filter_backends = [DjangoFilterBackend, filters.SearchFilter]
     filterset_fields = ['role', 'is_on_shift']
     search_fields = ['user__username', 'user__first_name', 'user__last_name']
+
+    @action(detail=False, methods=['post'], url_path='me/photo',
+            parser_classes=[MultiPartParser, FormParser])
+    def upload_my_photo(self, request):
+        """Загрузить/сменить своё фото (из мобильного приложения)."""
+        profile = getattr(request.user, 'profile', None)
+        if not profile:
+            return Response({'error': 'Профиль не найден'}, status=404)
+        photo = request.FILES.get('photo') or request.FILES.get('file')
+        if not photo:
+            return Response({'error': 'Передайте файл в поле photo'}, status=400)
+        if profile.photo:
+            profile.photo.delete(save=False)
+        profile.photo = photo
+        profile.save(update_fields=['photo'])
+        return Response({'ok': True, 'photo': profile.photo.url})
 
     @action(detail=False, methods=['get'])
     def dispatcher_stats(self, request):

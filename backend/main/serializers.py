@@ -112,6 +112,7 @@ class UserSerializer(serializers.ModelSerializer):
                 'is_on_shift': p.is_on_shift,
                 'access_scope': p.access_scope or 'both',
                 'permissions': p.permissions or {},
+                'photo': p.photo.url if p.photo else '',
                 'shift_started_at': p.shift_started_at.isoformat() if p.shift_started_at else None,
             }
         except UserProfile.DoesNotExist:
@@ -124,6 +125,7 @@ class UserSerializer(serializers.ModelSerializer):
                 p = UserProfile.objects.create(user=obj, role='master', phone='')
             return {'role': p.role, 'phone': p.phone, 'is_on_shift': False,
                     'access_scope': p.access_scope or 'both',
+                    'photo': p.photo.url if p.photo else '',
                     'permissions': p.permissions or {}, 'shift_started_at': None}
 
 
@@ -940,7 +942,8 @@ class UserProfileSerializer(serializers.ModelSerializer):
     class Meta:
         model = UserProfile
         fields = ['id', 'user', 'role', 'access_scope', 'phone', 'is_on_shift', 'shift_started_at',
-                  'username', 'password', 'first_name', 'last_name', 'email', 'is_active', 'permissions']
+                  'username', 'password', 'first_name', 'last_name', 'email', 'is_active', 'permissions',
+                  'photo']
 
     def create(self, validated_data):
         username = validated_data.pop('username', None)

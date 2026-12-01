@@ -29,6 +29,15 @@ const statusColors: Record<string, string> = {
   completed: '#52c41a', confirmed: '#52c41a', cancelled: '#d9d9d9',
 };
 
+/** «1 заявка», «2 заявки», «5 заявок» */
+const pluralOrders = (n: number): string => {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return 'заявка';
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return 'заявки';
+  return 'заявок';
+};
+
 const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   const { id } = route.params;
   const { theme, isDark } = useTheme();
@@ -36,6 +45,9 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   const { user } = useAuth();
   const [order, setOrder] = useState<Order | null>(null);
   const [loading, setLoading] = useState(true);
+  // Другие заявки по этому же дому
+  const [sameAddress, setSameAddress] = useState<{ count: number; orders: any[] } | null>(null);
+  const [sameAddressModal, setSameAddressModal] = useState(false);
   const [updating, setUpdating] = useState(false);
   const statusSavingRef = useRef(false);
   const [media, setMedia] = useState<any[]>([]);
@@ -72,6 +84,7 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
     fetchMedia();
     fetchIssueOrders();
     fetchComments();
+    fetchSameAddress();
   }, [id]);
 
   const fetchOrder = async () => {
@@ -95,6 +108,15 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       }
     } finally {
       setLoading(false);
+    }
+  };
+
+  const fetchSameAddress = async () => {
+    try {
+      const res = await api.get(`/orders/${id}/same_address/`);
+      setSameAddress(res.data || null);
+    } catch (e) {
+      setSameAddress(null);
     }
   };
 
@@ -517,6 +539,20 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         <Text style={[styles.address, { color: theme.textSecondary }]}>📍 {order.address || [order.city, order.street_name, 'д.' + order.house_number].filter(Boolean).join(', ')}</Text>
         <Text style={[styles.navHint, { color: theme.primary }]}>🚗 Нажмите, чтобы построить маршрут</Text>
       </TouchableOpacity>
+
+      {sameAddress && sameAddress.count > 0 && (
+        <TouchableOpacity
+          onPress={() => setSameAddressModal(true)}
+          style={[styles.sameAddressBanner, { backgroundColor: '#fff7e6', borderColor: '#fa8c16' }]}
+        >
+          <Text style={{ color: '#ad4e00', fontWeight: '600', fontSize: 13 }}>
+            🏠 На этом адресе ещё {sameAddress.count} {pluralOrders(sameAddress.count)}
+          </Text>
+          <Text style={{ color: '#ad4e00', fontSize: 12, marginTop: 2 }}>
+            Нажмите, чтобы посмотреть
+          </Text>
+        </TouchableOpacity>
+      )}
 
       {/* Время визита клиента */}
       {(order.client_available_from || order.client_available_to) && (
@@ -1086,6 +1122,42 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         </View>
       )}
 
+      {/* Другие заявки по этому адресу */}
+      <Modal
+        visible={sameAddressModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSameAddressModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, { backgroundColor: theme.card, maxHeight: '70%' }]}>
+            <Text style={[styles.modalTitle, { color: theme.text }]}>🏠 Другие заявки по этому адресу</Text>
+            <ScrollView>
+              {(sameAddress?.orders || []).map((o: any) => (
+                <TouchableOpacity
+                  key={o.id}
+                  style={{ paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: theme.border }}
+                  onPress={() => {
+                    setSameAddressModal(false);
+                    navigation.push('OrderDetail', { id: o.id });
+                  }}
+                >
+                  <Text style={{ color: theme.text, fontWeight: '600', fontSize: 14 }}>{o.number}</Text>
+                  <Text style={{ color: theme.textSecondary, fontSize: 12, marginTop: 2 }}>
+                    {statusLabels[o.status] || o.status_display}
+                    {o.apartment ? ` · кв. ${o.apartment}` : ''}
+                    {o.master_name ? ` · ${o.master_name}` : ''}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+            <TouchableOpacity onPress={() => setSameAddressModal(false)} style={{ paddingTop: 10, alignItems: 'center' }}>
+              <Text style={{ color: theme.primary, fontWeight: '600' }}>Закрыть</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
       {/* Модальное окно для комментария при закрытии заявки */}
       <Modal
         visible={commentModal}
@@ -1165,6 +1237,7 @@ const styles = StyleSheet.create({
   address: { fontSize: 15, marginBottom: 4 },
   desc: { fontSize: 14, padding: 12, borderRadius: 8, marginBottom: 12 },
   navHint: { fontSize: 11, marginBottom: 4 },
+  sameAddressBanner: { borderWidth: 1, borderRadius: 8, padding: 10, marginTop: 10, marginBottom: 2 },
   financeRow: { padding: 12, borderRadius: 8, marginBottom: 12, elevation: 1 },
   costLabel: { fontSize: 14, marginBottom: 2 },
   paymentType: { fontSize: 12, marginBottom: 2 },

@@ -24,6 +24,7 @@ import AddPaymentScreen from './src/screens/AddPaymentScreen';
 import MessagesScreen from './src/screens/MessagesScreen';
 import ServerSetupScreen from './src/screens/ServerSetupScreen';
 import WikiScreen from './src/screens/WikiScreen';
+import ProfileScreen from './src/screens/ProfileScreen';
 
 const Stack = createNativeStackNavigator();
 
@@ -67,7 +68,7 @@ function AuthStack() {
 }
 
 function AppStack() {
-  const { user, logout } = useAuth();
+  const { user } = useAuth();
   const { theme, isDark, toggleTheme } = useTheme();
   const { isOnline, pendingActions } = useOffline();
   const [shiftActive, setShiftActive] = React.useState(false);
@@ -145,8 +146,8 @@ function AppStack() {
       <TouchableOpacity onPress={toggleShift} style={[styles.shiftBtn, { backgroundColor: shiftActive ? '#52c41a' : '#fa8c16' }]}>
         <Text style={styles.shiftBtnText}>{shiftActive ? '🟢 Смена' : '▶ Старт'}</Text>
       </TouchableOpacity>
-      <TouchableOpacity onPress={logout} style={styles.logoutBtn}>
-        <Text style={styles.logoutText}>{roleLabel} · Выйти</Text>
+      <TouchableOpacity onPress={() => stackNavRef.current?.navigate('Profile')} style={styles.logoutBtn}>
+        <Text style={styles.logoutText}>{roleLabel} · Профиль</Text>
       </TouchableOpacity>
     </View>
   );
@@ -170,6 +171,15 @@ function AppStack() {
         component={OrderDetailScreen as any}
         options={{
           title: 'Детали заявки',
+          headerStyle,
+          headerTintColor,
+        }}
+      />
+      <Stack.Screen
+        name="Profile"
+        component={ProfileScreen as any}
+        options={{
+          title: '👤 Профиль',
           headerStyle,
           headerTintColor,
         }}
