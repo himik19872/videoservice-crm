@@ -310,6 +310,7 @@ const AdminSettingsPage: React.FC = () => {
         is_active: p.user?.is_active !== false,
         is_on_shift: !!p.is_on_shift,
         permissions: p.permissions || {},
+        photo: p.photo || p.user?.profile?.photo || '',
       })));
     } catch (error) { console.error('Ошибка загрузки:', error); }
     finally { setLoading(false); }
