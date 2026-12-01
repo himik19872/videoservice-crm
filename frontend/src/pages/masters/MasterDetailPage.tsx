@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Typography, Card, Descriptions, Tag, Space, Button, Divider, Form, Input, Select, Switch, message, Spin, Popconfirm, Row, Col, Statistic, Table, Modal, InputNumber, Tabs, DatePicker } from 'antd';
-import { ArrowLeftOutlined, EditOutlined, DeleteOutlined, SaveOutlined, CloseOutlined, BarChartOutlined, ReloadOutlined, AimOutlined, ToolOutlined, ShopOutlined, ExportOutlined, ImportOutlined, CheckCircleOutlined, WarningOutlined, SendOutlined, QrcodeOutlined, KeyOutlined } from '@ant-design/icons';
+import { Typography, Card, Descriptions, Tag, Space, Button, Divider, Form, Input, Select, Switch, message, Spin, Popconfirm, Row, Col, Statistic, Table, Modal, InputNumber, Tabs, DatePicker, Avatar } from 'antd';
+import { ArrowLeftOutlined, EditOutlined, DeleteOutlined, SaveOutlined, CloseOutlined, BarChartOutlined, ReloadOutlined, AimOutlined, ToolOutlined, ShopOutlined, ExportOutlined, ImportOutlined, CheckCircleOutlined, WarningOutlined, SendOutlined, QrcodeOutlined, KeyOutlined, UserOutlined } from '@ant-design/icons';
 import { QRCodeSVG } from 'qrcode.react';
 import { useNavigate, useParams } from 'react-router-dom';
 import api from '../../services/api';
@@ -231,6 +231,11 @@ const MasterDetailPage: React.FC = () => {
     <div>
       <Space style={{ marginBottom: 16 }}>
         <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/masters')}>Назад</Button>
+        <Avatar
+          size={44}
+          src={(master.user as any)?.profile?.photo || undefined}
+          icon={!(master.user as any)?.profile?.photo ? <UserOutlined /> : undefined}
+        />
         <Title level={3} style={{ margin: 0 }}>{master.full_name || master.user?.username}</Title>
         <Button icon={<QrcodeOutlined />} onClick={() => { setQrPassword(null); setQrOpen(true); }}>QR-код подключения</Button>
       </Space>

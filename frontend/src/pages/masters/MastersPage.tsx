@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Table, Button, Space, Typography, Modal, Form, Input, Select, message, Tag } from 'antd';
-import { PlusOutlined, EditOutlined, EyeOutlined } from '@ant-design/icons';
+import { Table, Button, Space, Typography, Modal, Form, Input, Select, message, Tag, Avatar } from 'antd';
+import { PlusOutlined, EditOutlined, EyeOutlined, UserOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import api from '../../services/api';
@@ -78,7 +78,16 @@ const MastersPage: React.FC = () => {
       title: 'ФИО',
       dataIndex: 'full_name',
       key: 'full_name',
-      width: 200,
+      width: 230,
+      render: (v: string, r: any) => {
+        const photo = r.user?.profile?.photo || '';
+        return (
+          <Space>
+            <Avatar size={30} src={photo || undefined} icon={!photo ? <UserOutlined /> : undefined} />
+            <span>{v || r.user?.username || '—'}</span>
+          </Space>
+        );
+      },
     },
     {
       title: 'Телефон',
