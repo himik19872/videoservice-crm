@@ -1,12 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import {
   Card, Table, Button, Space, Typography, Tag, message, Modal, DatePicker, Row, Col, Statistic,
-  Tabs, Progress, Spin,
+  Tabs, Progress, Spin, Alert,
 } from 'antd';
 import {
   BarChartOutlined, ReloadOutlined, FileTextOutlined, TeamOutlined, UsergroupAddOutlined,
-  DollarOutlined,
+  DollarOutlined, ClockCircleOutlined, TrophyOutlined,
 } from '@ant-design/icons';
+import { Link } from 'react-router-dom';
 import api from '../../services/api';
 import type { Report } from '../../types';
 import dayjs from 'dayjs';
@@ -26,11 +27,52 @@ const ReportsPage: React.FC = () => {
   const [ercData, setErcData] = useState<any>(null);
   const [ercLoading, setErcLoading] = useState(false);
 
+  // Регламентная статистика (мастера, диспетчеры, сроки)
+  const [statData, setStatData] = useState<any>(null);
+  const [statLoading, setStatLoading] = useState(false);
+  const [statRange, setStatRange] = useState<any>([dayjs().startOf('month'), dayjs()]);
+
   useEffect(() => {
     fetchReports();
     fetchStats();
     fetchErcReport();
+    fetchStatDetailed();
   }, []);
+
+  const fetchStatDetailed = async (from?: any, to?: any) => {
+    setStatLoading(true);
+    try {
+      const f = from || (statRange && statRange[0]) || dayjs().startOf('month');
+      const t = to || (statRange && statRange[1]) || dayjs();
+      const res = await api.get('/reports/statistics/', {
+        params: { date_from: dayjs(f).format('YYYY-MM-DD'), date_to: dayjs(t).format('YYYY-MM-DD') },
+      });
+      setStatData(res.data);
+    } catch (error) {
+      message.error('Ошибка загрузки статистики');
+    } finally {
+      setStatLoading(false);
+    }
+  };
+
+  const applyRange = (from: any, to: any) => {
+    setStatRange([from, to]);
+    fetchStatDetailed(from, to);
+  };
+
+  const DAY_NAMES = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+
+  const slaTag = (state?: string) => {
+    const colors: Record<string, string> = {
+      ok: 'green', warning: 'orange', overdue: 'red',
+      done: 'green', done_late: 'volcano', cancelled: 'default', none: 'default',
+    };
+    const labels: Record<string, string> = {
+      ok: 'в работе', warning: 'мало времени', overdue: 'ПРОСРОЧЕНА',
+      done: 'в срок', done_late: 'с опозданием', cancelled: 'отменена', none: '—',
+    };
+    return <Tag color={colors[state || 'none']}>{labels[state || 'none']}</Tag>;
+  };
 
   const fetchReports = async () => {
     setLoading(true);
@@ -216,6 +258,226 @@ const ReportsPage: React.FC = () => {
       </Row>
 
       <Tabs activeKey={activeTab} onChange={setActiveTab} items={[
+        {
+          key: 'stats',
+          label: '📈 Статистика и сроки',
+          children: (
+            <Spin spinning={statLoading}>
+              <Card size="small" style={{ marginBottom: 16 }}>
+                <Space wrap>
+                  <Text strong>Период:</Text>
+                  <RangePicker
+                    value={statRange}
+                    onChange={(v) => { if (v && v[0] && v[1]) applyRange(v[0], v[1]); }}
+                    format="DD.MM.YYYY"
+                    allowClear={false}
+                  />
+                  <Button onClick={() => applyRange(dayjs(), dayjs())}>Сегодня</Button>
+                  <Button onClick={() => applyRange(dayjs().subtract(6, 'day'), dayjs())}>7 дней</Button>
+                  <Button onClick={() => applyRange(dayjs().startOf('month'), dayjs())}>Этот месяц</Button>
+                  <Button icon={<ReloadOutlined />} onClick={() => fetchStatDetailed()} />
+                </Space>
+              </Card>
+
+              {statData && (
+                <>
+                  <Alert
+                    type="info"
+                    showIcon
+                    icon={<ClockCircleOutlined />}
+                    style={{ marginBottom: 16 }}
+                    message={
+                      <span style={{ fontSize: 13 }}>
+                        <b>Регламент:</b> срочный — {statData.config?.sla_hours?.urgent} раб. ч,
+                        высокий — {statData.config?.sla_hours?.high} раб. ч,
+                        средний — {statData.config?.sla_hours?.medium} раб. ч,
+                        низкий — {statData.config?.sla_hours?.low} раб. ч.
+                        <br />
+                        <b>Рабочее время:</b> {statData.config?.workday_start}–{statData.config?.workday_end},{' '}
+                        {(statData.config?.workdays || []).map((d: number) => DAY_NAMES[d]).join(', ')}.
+                        Заявки, поступившие вне графика, начинают отсчёт с 09:00 следующего рабочего дня.
+                      </span>
+                    }
+                  />
+
+                  <Row gutter={16} style={{ marginBottom: 16 }}>
+                    <Col span={4}><Card><Statistic title="Создано" value={statData.summary?.created ?? 0} /></Card></Col>
+                    <Col span={4}><Card><Statistic title="Выполнено" value={statData.summary?.done ?? 0} valueStyle={{ color: '#3f8600' }} /></Card></Col>
+                    <Col span={4}><Card><Statistic title="В работе" value={statData.summary?.in_work ?? 0} valueStyle={{ color: '#faad14' }} /></Card></Col>
+                    <Col span={4}><Card><Statistic title="Просрочено сейчас" value={statData.summary?.overdue_now ?? 0} valueStyle={{ color: '#cf1322' }} /></Card></Col>
+                    <Col span={4}>
+                      <Card>
+                        <Statistic
+                          title="Выполнено в срок"
+                          value={statData.summary?.on_time_percent ?? 0}
+                          suffix="%"
+                          valueStyle={{ color: (statData.summary?.on_time_percent ?? 0) >= 90 ? '#3f8600' : '#faad14' }}
+                        />
+                      </Card>
+                    </Col>
+                    <Col span={4}>
+                      <Card>
+                        <Statistic
+                          title="Ср. выполнение"
+                          value={statData.summary?.avg_completion_hours ?? 0}
+                          suffix="раб. ч"
+                          valueStyle={{ color: '#1677ff' }}
+                        />
+                      </Card>
+                    </Col>
+                  </Row>
+
+                  <Title level={4}><TrophyOutlined style={{ color: '#faad14' }} /> Топ мастеров</Title>
+                  <Table
+                    dataSource={statData.top_masters || []}
+                    rowKey="master_id"
+                    pagination={false}
+                    size="small"
+                    style={{ marginBottom: 24 }}
+                    columns={[
+                      {
+                        title: '', dataIndex: 'rank', key: 'rank', width: 50,
+                        render: (v: number) => ['🥇', '🥈', '🥉'][v - 1] || v,
+                      },
+                      { title: 'Мастер', dataIndex: 'master_name', key: 'name' },
+                      { title: 'Назначено', dataIndex: 'assigned', key: 'assigned' },
+                      { title: 'Принято', dataIndex: 'accepted', key: 'accepted' },
+                      { title: 'Выполнено', dataIndex: 'completed', key: 'completed', render: (v: number) => <Tag color="green">{v}</Tag> },
+                      { title: 'Помощником', dataIndex: 'as_helper', key: 'helper', render: (v: number) => v ? <Tag color="blue">{v}</Tag> : '—' },
+                      { title: 'В работе', dataIndex: 'in_work', key: 'in_work', render: (v: number) => <Tag color="orange">{v}</Tag> },
+                      {
+                        title: 'В срок', dataIndex: 'on_time_percent', key: 'ontime',
+                        render: (v: number | null) => v == null ? '—' : (
+                          <Tag color={v >= 90 ? 'green' : v >= 70 ? 'orange' : 'red'}>{v}%</Tag>
+                        ),
+                      },
+                      { title: 'Ср. принятие, ч', dataIndex: 'avg_accept_hours', key: 'accept', render: (v: any) => v ?? '—' },
+                      { title: 'Ср. выполнение, ч', dataIndex: 'avg_completion_hours', key: 'compl', render: (v: any) => v ?? '—' },
+                    ]}
+                    locale={{ emptyText: 'За период данных нет' }}
+                  />
+
+                  <Title level={4}><UsergroupAddOutlined /> Все мастера</Title>
+                  <Table
+                    dataSource={statData.masters || []}
+                    rowKey="master_id"
+                    size="small"
+                    style={{ marginBottom: 24 }}
+                    pagination={{ pageSize: 15, size: 'small' }}
+                    columns={[
+                      { title: '№', dataIndex: 'rank', key: 'rank', width: 50 },
+                      { title: 'Мастер', dataIndex: 'master_name', key: 'name' },
+                      { title: 'Назначено', dataIndex: 'assigned', key: 'assigned' },
+                      { title: 'Принято', dataIndex: 'accepted', key: 'accepted' },
+                      { title: 'Выполнено', dataIndex: 'completed', key: 'completed' },
+                      { title: 'Помощником', dataIndex: 'as_helper', key: 'helper' },
+                      { title: 'Отменено', dataIndex: 'cancelled', key: 'cancelled' },
+                      { title: 'В работе', dataIndex: 'in_work', key: 'in_work' },
+                      { title: 'Просрочено', dataIndex: 'late', key: 'late', render: (v: number) => v ? <Tag color="red">{v}</Tag> : '0' },
+                      { title: 'В срок, %', dataIndex: 'on_time_percent', key: 'ontime', render: (v: any) => v == null ? '—' : `${v}%` },
+                    ]}
+                  />
+
+                  <Title level={4}><TrophyOutlined style={{ color: '#1677ff' }} /> Топ диспетчеров</Title>
+                  <Table
+                    dataSource={statData.top_dispatchers || []}
+                    rowKey="dispatcher_id"
+                    pagination={false}
+                    size="small"
+                    style={{ marginBottom: 24 }}
+                    columns={[
+                      {
+                        title: '', dataIndex: 'rank', key: 'rank', width: 50,
+                        render: (v: number) => ['🥇', '🥈', '🥉'][v - 1] || v,
+                      },
+                      { title: 'Диспетчер', dataIndex: 'name', key: 'name' },
+                      { title: 'Создано заявок', dataIndex: 'created', key: 'created', render: (v: number) => <Tag color="blue">{v}</Tag> },
+                      { title: 'Назначено', dataIndex: 'assigned', key: 'assigned' },
+                      { title: 'Подтверждено', dataIndex: 'confirmed', key: 'confirmed', render: (v: number) => <Tag color="green">{v}</Tag> },
+                      { title: 'В проблемные', dataIndex: 'problem', key: 'problem', render: (v: number) => v ? <Tag color="orange">{v}</Tag> : '—' },
+                      { title: 'Ср. подтверждение, ч', dataIndex: 'avg_confirm_hours', key: 'conf', render: (v: any) => v ?? '—' },
+                    ]}
+                    locale={{ emptyText: 'За период данных нет' }}
+                  />
+
+                  <Title level={4}><TeamOutlined /> Все диспетчеры</Title>
+                  <Table
+                    dataSource={statData.dispatchers || []}
+                    rowKey="dispatcher_id"
+                    size="small"
+                    style={{ marginBottom: 24 }}
+                    pagination={{ pageSize: 15, size: 'small' }}
+                    columns={[
+                      { title: '№', dataIndex: 'rank', key: 'rank', width: 50 },
+                      { title: 'Диспетчер', dataIndex: 'name', key: 'name' },
+                      { title: 'Создано', dataIndex: 'created', key: 'created' },
+                      { title: 'Назначено', dataIndex: 'assigned', key: 'assigned' },
+                      { title: 'Подтверждено', dataIndex: 'confirmed', key: 'confirmed' },
+                      { title: 'Отменено', dataIndex: 'cancelled', key: 'cancelled' },
+                      { title: 'В проблемные', dataIndex: 'problem', key: 'problem' },
+                      { title: 'Всего действий', dataIndex: 'total_actions', key: 'total' },
+                    ]}
+                  />
+
+                  <Title level={4}><BarChartOutlined /> Сроки по приоритетам</Title>
+                  <Table
+                    dataSource={statData.sla_by_priority || []}
+                    rowKey="priority"
+                    pagination={false}
+                    size="small"
+                    style={{ marginBottom: 24 }}
+                    columns={[
+                      { title: 'Приоритет', dataIndex: 'label', key: 'label' },
+                      { title: 'Норматив, раб. ч', dataIndex: 'sla_hours', key: 'hours' },
+                      { title: 'Активных', dataIndex: 'active', key: 'active' },
+                      { title: 'Просрочено', dataIndex: 'overdue', key: 'overdue', render: (v: number) => v ? <Tag color="red">{v}</Tag> : '0' },
+                      { title: 'Закрыто', dataIndex: 'done', key: 'done' },
+                      { title: 'В срок', dataIndex: 'on_time', key: 'ontime' },
+                      { title: 'С опозданием', dataIndex: 'late', key: 'late', render: (v: number) => v ? <Tag color="volcano">{v}</Tag> : '0' },
+                      {
+                        title: '% в срок', dataIndex: 'on_time_percent', key: 'pct',
+                        render: (v: any) => v == null ? '—' : (
+                          <Progress percent={v} size="small" status={v >= 90 ? 'success' : 'normal'} />
+                        ),
+                      },
+                    ]}
+                  />
+
+                  {statData.overdue_orders?.length > 0 && (
+                    <>
+                      <Title level={4} style={{ color: '#cf1322' }}>
+                        ⚠️ Просроченные заявки ({statData.summary?.overdue_now})
+                      </Title>
+                      <Table
+                        dataSource={statData.overdue_orders}
+                        rowKey="id"
+                        size="small"
+                        pagination={false}
+                        columns={[
+                          {
+                            title: 'Номер', dataIndex: 'number', key: 'number', width: 150,
+                            render: (v: string, r: any) => <Link to={`/orders/${r.id}`}>{v}</Link>,
+                          },
+                          { title: 'Приоритет', dataIndex: 'priority_label', key: 'priority', width: 110 },
+                          { title: 'Мастер', dataIndex: 'master_name', key: 'master', width: 160 },
+                          { title: 'Адрес', dataIndex: 'address', key: 'address' },
+                          {
+                            title: 'Срок', dataIndex: 'sla_due_at', key: 'due', width: 130,
+                            render: (v: string) => v ? dayjs(v).format('DD.MM HH:mm') : '—',
+                          },
+                          {
+                            title: 'Просрочка, раб. ч', dataIndex: 'hours_late', key: 'late', width: 150,
+                            render: (v: number) => <Tag color="red">{v} ч</Tag>,
+                          },
+                        ]}
+                      />
+                    </>
+                  )}
+                </>
+              )}
+            </Spin>
+          ),
+        },
         {
           key: 'reports',
           label: '📊 Заявки и мастера',

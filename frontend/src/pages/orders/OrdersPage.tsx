@@ -276,6 +276,36 @@ const OrdersPage: React.FC = () => {
       sorter: true,
     },
     {
+      title: 'Срок', dataIndex: 'sla_state', key: 'sla', width: 130,
+      render: (_: any, record: Order) => {
+        const state = record.sla_state || 'none';
+        const colors: Record<string, string> = {
+          ok: 'green', warning: 'orange', overdue: 'red',
+          done: 'green', done_late: 'volcano', cancelled: 'default', none: 'default',
+        };
+        const labels: Record<string, string> = {
+          ok: 'в работе', warning: 'мало времени', overdue: 'ПРОСРОЧЕНА',
+          done: 'в срок', done_late: 'с опозданием', cancelled: 'отменена', none: '—',
+        };
+        if (state === 'none') return <span style={{ color: '#ccc' }}>—</span>;
+        const left = record.sla_left_hours;
+        const hint = record.sla_due_at
+          ? `Срок: ${dayjs(record.sla_due_at).format('DD.MM HH:mm')}`
+            + (left != null ? ` · ${left > 0 ? `осталось ${left} ч` : `просрочка ${Math.abs(left)} ч`}` : '')
+          : '';
+        return (
+          <span title={hint}>
+            <Tag color={colors[state]}>{labels[state]}</Tag>
+            {record.sla_due_at && (
+              <div style={{ fontSize: 10, color: '#888', marginTop: 2 }}>
+                {dayjs(record.sla_due_at).format('DD.MM HH:mm')}
+              </div>
+            )}
+          </span>
+        );
+      },
+    },
+    {
       title: 'Стоимость', dataIndex: 'cost', key: 'cost', width: 90,
       render: (c: number | null) => c != null ? <span style={{ fontWeight: 600 }}>{c} ₽</span> : <span style={{ color: '#ccc' }}>—</span>,
       sorter: true,
@@ -437,7 +467,7 @@ const OrdersPage: React.FC = () => {
             dataSource={filteredActive}
             loading={loading}
             rowKey="id"
-            scroll={{ x: 1900 }}
+            scroll={{ x: 2050 }}
             size="middle"
             onChange={(_pagination, _filters, sorter: any) => {
               if (sorter.field) {
@@ -459,7 +489,7 @@ const OrdersPage: React.FC = () => {
             dataSource={filteredClosed}
             loading={loading}
             rowKey="id"
-            scroll={{ x: 1900 }}
+            scroll={{ x: 2050 }}
             size="middle"
             onChange={(_pagination, _filters, sorter: any) => {
               if (sorter.field) {
@@ -481,7 +511,7 @@ const OrdersPage: React.FC = () => {
             dataSource={filteredProblem}
             loading={loading}
             rowKey="id"
-            scroll={{ x: 1900 }}
+            scroll={{ x: 2050 }}
             size="middle"
             onChange={(_pagination, _filters, sorter: any) => {
               if (sorter.field) {

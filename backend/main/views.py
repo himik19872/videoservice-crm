@@ -1127,7 +1127,7 @@ class OrderViewSet(viewsets.ModelViewSet):
     def create(self, request, *args, **kwargs):
         serializer = OrderCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        order = serializer.save()
+        order = serializer.save(created_by=request.user)
 
         # Создаем запись в истории
         helper_names = ', '.join(
@@ -1191,6 +1191,7 @@ class OrderViewSet(viewsets.ModelViewSet):
 
         old_status = instance.status
         old_master_id = instance.master_id
+        old_priority = instance.priority
         notes = (request.data.get('notes') or '').strip()
         new_status_value = request.data.get('status') or instance.status
 
@@ -1216,6 +1217,15 @@ class OrderViewSet(viewsets.ModelViewSet):
                     )
 
         order = serializer.save()
+
+        # Смена приоритета меняет регламентный срок
+        if order.priority != old_priority:
+            try:
+                from . import sla as sla_module
+                order.sla_due_at = sla_module.compute_due_at(order.created_at, order.priority)
+                order.save(update_fields=['sla_due_at'])
+            except Exception:
+                pass
 
         # Если статус изменился, создаем запись в истории
         if old_status != order.status:
@@ -2254,46 +2264,60 @@ class ReportViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['post'])
     def generate_master_performance(self, request):
-        """Сгенерировать отчет по производительности мастеров"""
+        """Сгенерировать отчет по производительности мастеров (со сроками)"""
         from datetime import date
+        from . import sla as sla_module
 
         period_start = request.data.get('period_start', date.today().isoformat())
         period_end = request.data.get('period_end', date.today().isoformat())
+        cfg = sla_module.get_config()
 
-        masters = Master.objects.all()
         master_stats = []
-
-        for master in masters:
-            orders = Order.objects.filter(
+        for master in Master.objects.select_related('user').all():
+            created = Order.objects.filter(
                 master=master,
                 created_at__date__gte=period_start,
-                created_at__date__lte=period_end
+                created_at__date__lte=period_end,
             )
+            done_orders = list(Order.objects.filter(
+                master=master,
+                status__in=sla_module.DONE_STATUSES,
+                completed_at__date__gte=period_start,
+                completed_at__date__lte=period_end,
+            ))
 
-            completed = orders.filter(status='completed').count()
-            total = orders.count()
-            avg_completion_time = 0
-
-            if completed > 0:
-                from django.db.models import Avg
-                completed_orders = orders.filter(completed_at__isnull=False)
-                avg_completion_time = completed_orders.aggregate(
-                    avg_time=Avg('completed_at')
-                )['avg_time']
+            total = created.count()
+            completed = len(done_orders)
+            on_time = sum(1 for o in done_orders if o.sla_due_at and o.completed_at and o.completed_at <= o.sla_due_at)
+            late = completed - on_time
+            work_hours = [
+                sla_module.working_hours_between(o.created_at, o.completed_at, cfg)
+                for o in done_orders if o.completed_at
+            ]
 
             master_stats.append({
                 'master_id': master.id,
                 'master_name': str(master),
                 'total_orders': total,
                 'completed_orders': completed,
-                'completion_rate': (completed / total * 100) if total > 0 else 0,
-                'avg_completion_time_hours': avg_completion_time
+                'on_time_orders': on_time,
+                'late_orders': late,
+                'completion_rate': round(completed / total * 100, 1) if total else 0,
+                'on_time_percent': round(on_time / completed * 100, 1) if completed else None,
+                'avg_completion_time_hours': round(sum(work_hours) / len(work_hours), 1) if work_hours else None,
             })
+
+        master_stats.sort(key=lambda r: -r['completed_orders'])
 
         report_data = {
             'period_start': period_start,
             'period_end': period_end,
-            'master_stats': master_stats
+            'work_schedule': {
+                'start': cfg['start'].strftime('%H:%M'),
+                'end': cfg['end'].strftime('%H:%M'),
+                'sla_hours': cfg['sla_hours'],
+            },
+            'master_stats': master_stats,
         }
 
         report = Report.objects.create(
@@ -2309,39 +2333,337 @@ class ReportViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'])
     def dashboard(self, request):
-        """Сводка: мастера + диспетчеры"""
+        """
+        Сводка за месяц: мастера + диспетчеры.
+        Оставлено для совместимости со старым фронтом — считает то же,
+        что /reports/statistics/, но в «плоском» виде.
+        """
         today = timezone.localdate()
-        month_start = today.replace(day=1)
+        stats_response = self.statistics(request)
+        data = getattr(stats_response, 'data', stats_response) or {}
 
-        masters = Master.objects.all()
         master_stats = []
-        for master in masters:
-            orders = Order.objects.filter(master=master)
-            month_orders = orders.filter(created_at__date__gte=month_start)
-            total = month_orders.count()
-            accepted = month_orders.filter(status__in=['accepted', 'in_progress', 'paused', 'need_help', 'completed', 'confirmed']).count()
-            completed = month_orders.filter(status__in=['completed', 'confirmed']).count()
-            in_work = orders.filter(status__in=['assigned', 'accepted', 'in_progress', 'paused', 'need_help']).count()
+        for row in data.get('masters', []):
+            mileage = 0
             try:
                 from .models import TraccarMileage
-                mileage = TraccarMileage.objects.filter(master=master, synced_at__date__gte=month_start).aggregate(s=Sum('distance_km'))['s'] or 0
+                mileage = TraccarMileage.objects.filter(
+                    master_id=row['master_id'],
+                    synced_at__date__gte=today.replace(day=1),
+                ).aggregate(s=Sum('distance_km'))['s'] or 0
             except Exception:
                 mileage = 0
             master_stats.append({
-                'master_id': master.id, 'master_name': str(master),
-                'total_month': total, 'accepted': accepted, 'completed': completed,
-                'in_work': in_work, 'completion_rate': round(completed / total * 100, 1) if total > 0 else 0,
+                'master_id': row['master_id'],
+                'master_name': row['master_name'],
+                'total_month': row['assigned'],
+                'accepted': row['accepted'],
+                'completed': row['completed'],
+                'in_work': row['in_work'],
+                'as_helper': row['as_helper'],
+                'on_time_percent': row['on_time_percent'],
+                'avg_completion_hours': row['avg_completion_hours'],
+                'completion_rate': row['on_time_percent'] or 0,
                 'mileage_km': round(mileage, 1),
             })
 
-        dps = UserProfile.objects.filter(role='dispatcher')
-        dp_stats = []
-        for dp in dps:
-            created = Order.objects.filter(confirmed_by=dp.user, created_at__date__gte=month_start).count()
-            confirmed = Order.objects.filter(confirmed_by=dp.user, status='confirmed', confirmed_at__date__gte=month_start).count()
-            dp_stats.append({'dispatcher_id': dp.user.id, 'name': str(dp.user), 'created_orders': created, 'confirmed_orders': confirmed})
+        dp_stats = [{
+            'dispatcher_id': row['dispatcher_id'],
+            'name': row['name'],
+            'created_orders': row['created'],
+            'assigned_orders': row['assigned'],
+            'confirmed_orders': row['confirmed'],
+            'problem_orders': row['problem'],
+        } for row in data.get('dispatchers', [])]
 
-        return Response({'date': today.isoformat(), 'masters': master_stats, 'dispatchers': dp_stats})
+        return Response({
+            'date': today.isoformat(),
+            'period': data.get('period'),
+            'summary': data.get('summary'),
+            'masters': master_stats,
+            'dispatchers': dp_stats,
+        })
+
+    @action(detail=False, methods=['get'])
+    def statistics(self, request):
+        """
+        Полная статистика за период: мастера, диспетчеры, регламентные сроки, топы.
+
+        Параметры: date_from, date_to (YYYY-MM-DD), по умолчанию — текущий месяц.
+        Считается корректно:
+          • «Выполнено» — по дате завершения (completed_at), а не по дате создания;
+          • «Принято» — по accepted_at;
+          • помощники учитываются отдельным счётчиком;
+          • у диспетчеров «Создано» — реальный автор заявки (Order.created_by).
+        """
+        from . import sla as sla_module
+        from datetime import datetime as _dt
+
+        today = timezone.localdate()
+        date_from = request.GET.get('date_from') or ''
+        date_to = request.GET.get('date_to') or ''
+        try:
+            d_from = _dt.strptime(date_from, '%Y-%m-%d').date() if date_from else today.replace(day=1)
+        except ValueError:
+            d_from = today.replace(day=1)
+        try:
+            d_to = _dt.strptime(date_to, '%Y-%m-%d').date() if date_to else today
+        except ValueError:
+            d_to = today
+        if d_to < d_from:
+            d_from, d_to = d_to, d_from
+
+        now = timezone.now()
+        cfg = sla_module.get_config()
+
+        created_qs = Order.objects.filter(created_at__date__range=(d_from, d_to))
+        done_qs = Order.objects.filter(
+            status__in=sla_module.DONE_STATUSES,
+            completed_at__date__range=(d_from, d_to),
+        )
+        active_qs = Order.objects.filter(status__in=sla_module.ACTIVE_STATUSES)
+
+        orders_created = list(created_qs.select_related('master', 'created_by'))
+        orders_done = list(done_qs.select_related('master', 'confirmed_by').prefetch_related('helpers'))
+
+        # ── Мастера ──────────────────────────────────────────────────
+        masters_map = {}
+        master_by_user = {}
+        for master in Master.objects.select_related('user').all():
+            masters_map[master.id] = {
+                'master_id': master.id,
+                'master_name': str(master),
+                'assigned': 0,
+                'accepted': 0,
+                'completed': 0,
+                'confirmed': 0,
+                'cancelled': 0,
+                'on_time': 0,
+                'late': 0,
+                'as_helper': 0,
+                'in_work': 0,
+                '_accept_hours': [],
+                '_work_hours': [],
+            }
+            if master.user_id:
+                master_by_user[master.user_id] = master.id
+
+        for order in orders_created:
+            row = masters_map.get(order.master_id)
+            if row:
+                row['assigned'] += 1
+                if order.status == 'cancelled':
+                    row['cancelled'] += 1
+
+        for order in orders_done:
+            row = masters_map.get(order.master_id)
+            if row:
+                row['completed'] += 1
+                if order.confirmed_at:
+                    row['confirmed'] += 1
+                if order.sla_due_at and order.completed_at:
+                    if order.completed_at <= order.sla_due_at:
+                        row['on_time'] += 1
+                    else:
+                        row['late'] += 1
+                if order.accepted_at:
+                    row['_accept_hours'].append(
+                        sla_module.working_hours_between(order.created_at, order.accepted_at, cfg)
+                    )
+                if order.completed_at:
+                    row['_work_hours'].append(
+                        sla_module.working_hours_between(order.created_at, order.completed_at, cfg)
+                    )
+            for helper in order.helpers.all():
+                helper_row = masters_map.get(master_by_user.get(helper.id))
+                if helper_row:
+                    helper_row['as_helper'] += 1
+
+        for order in active_qs.select_related('master'):
+            row = masters_map.get(order.master_id)
+            if row:
+                row['in_work'] += 1
+
+        accepted_qs = Order.objects.filter(accepted_at__date__range=(d_from, d_to))
+        for order in accepted_qs.values('master_id'):
+            row = masters_map.get(order['master_id'])
+            if row:
+                row['accepted'] += 1
+
+        masters = []
+        for row in masters_map.values():
+            done = row['completed']
+            accept = row['_accept_hours']
+            work = row['_work_hours']
+            row['avg_accept_hours'] = round(sum(accept) / len(accept), 1) if accept else None
+            row['avg_completion_hours'] = round(sum(work) / len(work), 1) if work else None
+            row['on_time_percent'] = round(row['on_time'] / done * 100, 1) if done else None
+            row.pop('_accept_hours', None)
+            row.pop('_work_hours', None)
+            if row['assigned'] or row['completed'] or row['in_work'] or row['as_helper']:
+                masters.append(row)
+        masters.sort(key=lambda r: (-r['completed'], -r['as_helper'], r['master_name']))
+        for i, row in enumerate(masters, start=1):
+            row['rank'] = i
+
+        # ── Диспетчеры ───────────────────────────────────────────────
+        dispatchers_map = {}
+
+        def _dispatcher_row(user):
+            key = user.id
+            if key not in dispatchers_map:
+                dispatchers_map[key] = {
+                    'dispatcher_id': user.id,
+                    'name': user.get_full_name() or user.username,
+                    'created': 0,
+                    'assigned': 0,
+                    'confirmed': 0,
+                    'cancelled': 0,
+                    'problem': 0,
+                    '_confirm_hours': [],
+                }
+            return dispatchers_map[key]
+
+        for order in orders_created:
+            if order.created_by_id:
+                _dispatcher_row(order.created_by)['created'] += 1
+
+        for order in orders_done:
+            if order.confirmed_by_id:
+                _dispatcher_row(order.confirmed_by)['confirmed'] += 1
+                if order.confirmed_at:
+                    dispatchers_map[order.confirmed_by_id]['_confirm_hours'].append(
+                        sla_module.working_hours_between(order.completed_at or order.created_at,
+                                                         order.confirmed_at, cfg)
+                    )
+
+        history_rows = OrderHistory.objects.filter(
+            changed_at__date__range=(d_from, d_to),
+            changed_by__isnull=False,
+        ).values('changed_by', 'new_status', 'order_id').distinct()
+
+        seen = set()
+        history_user_ids = {row['changed_by'] for row in history_rows}
+        history_users = User.objects.in_bulk(list(history_user_ids)) if history_user_ids else {}
+        for row in history_rows:
+            key = (row['changed_by'], row['new_status'], row['order_id'])
+            if key in seen:
+                continue
+            seen.add(key)
+            user = history_users.get(row['changed_by'])
+            if not user:
+                continue
+            if row['new_status'] == 'assigned':
+                _dispatcher_row(user)['assigned'] += 1
+            elif row['new_status'] == 'cancelled':
+                _dispatcher_row(user)['cancelled'] += 1
+
+        problem_qs = Order.objects.filter(problem_by__isnull=False, problem_at__date__range=(d_from, d_to))
+        for order in problem_qs.select_related('problem_by'):
+            _dispatcher_row(order.problem_by)['problem'] += 1
+
+        dispatchers = []
+        for row in dispatchers_map.values():
+            hours = row.pop('_confirm_hours', [])
+            row['avg_confirm_hours'] = round(sum(hours) / len(hours), 1) if hours else None
+            row['total_actions'] = row['created'] + row['assigned'] + row['confirmed']
+            dispatchers.append(row)
+        dispatchers.sort(key=lambda r: (-r['created'], -r['confirmed'], -r['assigned'], r['name']))
+        for i, row in enumerate(dispatchers, start=1):
+            row['rank'] = i
+
+        # ── Регламентные сроки ──────────────────────────────────────
+        overdue_orders = []
+        by_priority = {}
+        for priority in ('urgent', 'high', 'medium', 'low'):
+            by_priority[priority] = {
+                'priority': priority,
+                'label': sla_module.PRIORITY_LABELS.get(priority, priority),
+                'sla_hours': cfg['sla_hours'].get(priority),
+                'active': 0, 'overdue': 0, 'done': 0, 'late': 0,
+            }
+
+        warning_now = 0
+        overdue_now = 0
+        for order in active_qs.select_related('master'):
+            state = sla_module.sla_state(order, now, cfg)
+            bucket = by_priority.get(order.priority or 'medium')
+            if bucket:
+                bucket['active'] += 1
+                if state == 'overdue':
+                    bucket['overdue'] += 1
+            if state == 'overdue':
+                overdue_now += 1
+                if len(overdue_orders) < 20:
+                    overdue_orders.append({
+                        'id': order.id,
+                        'number': order.number,
+                        'priority': order.priority,
+                        'priority_label': sla_module.PRIORITY_LABELS.get(order.priority, order.priority),
+                        'master_name': str(order.master) if order.master_id else '',
+                        'address': order.address,
+                        'sla_due_at': order.sla_due_at.isoformat() if order.sla_due_at else None,
+                        'hours_late': abs(round(sla_module.sla_left_hours(order, now, cfg) or 0, 1)),
+                    })
+            elif state == 'warning':
+                warning_now += 1
+
+        for order in orders_done:
+            bucket = by_priority.get(order.priority or 'medium')
+            if not bucket:
+                continue
+            bucket['done'] += 1
+            if order.sla_due_at and order.completed_at and order.completed_at > order.sla_due_at:
+                bucket['late'] += 1
+
+        for bucket in by_priority.values():
+            bucket['on_time'] = bucket['done'] - bucket['late']
+            bucket['on_time_percent'] = round(bucket['on_time'] / bucket['done'] * 100, 1) if bucket['done'] else None
+
+        total_done = sum(1 for _ in orders_done)
+        total_late = sum(1 for o in orders_done if o.sla_due_at and o.completed_at and o.completed_at > o.sla_due_at)
+
+        accept_all = [
+            sla_module.working_hours_between(o.created_at, o.accepted_at, cfg)
+            for o in orders_done if o.accepted_at
+        ]
+        work_all = [
+            sla_module.working_hours_between(o.created_at, o.completed_at, cfg)
+            for o in orders_done if o.completed_at
+        ]
+
+        summary = {
+            'created': len(orders_created),
+            'done': total_done,
+            'confirmed': sum(1 for o in orders_done if o.confirmed_at),
+            'cancelled': sum(1 for o in orders_created if o.status == 'cancelled'),
+            'in_work': active_qs.count(),
+            'overdue_now': overdue_now,
+            'warning_now': warning_now,
+            'on_time': total_done - total_late,
+            'late': total_late,
+            'on_time_percent': round((total_done - total_late) / total_done * 100, 1) if total_done else None,
+            'avg_accept_hours': round(sum(accept_all) / len(accept_all), 1) if accept_all else None,
+            'avg_completion_hours': round(sum(work_all) / len(work_all), 1) if work_all else None,
+        }
+
+        return Response({
+            'period': {'date_from': d_from.isoformat(), 'date_to': d_to.isoformat()},
+            'config': {
+                'workday_start': cfg['start'].strftime('%H:%M'),
+                'workday_end': cfg['end'].strftime('%H:%M'),
+                'workdays': sorted(cfg['workdays']),
+                'sla_hours': cfg['sla_hours'],
+            },
+            'summary': summary,
+            'masters': masters,
+            'dispatchers': dispatchers,
+            'top_masters': masters[:5],
+            'top_dispatchers': dispatchers[:5],
+            'sla_by_priority': list(by_priority.values()),
+            'overdue_orders': overdue_orders,
+        })
+
 
 
 class BuildingViewSet(viewsets.ModelViewSet):

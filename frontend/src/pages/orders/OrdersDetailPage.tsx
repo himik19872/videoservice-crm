@@ -654,6 +654,66 @@ const OrdersDetailPage: React.FC = () => {
         {order.payment_type && <Descriptions.Item label="Тип оплаты">{order.payment_type_display}</Descriptions.Item>}
         {order.photo_report_required && <Descriptions.Item label="Фотоотчёт"><Tag color="orange">Требуется</Tag></Descriptions.Item>}
         {order.deadline && <Descriptions.Item label="Срок">{new Date(order.deadline).toLocaleDateString('ru-RU')}</Descriptions.Item>}
+        {order.sla_due_at && (
+          <Descriptions.Item label="Срок по регламенту">
+            {(() => {
+              const state = order.sla_state || 'none';
+              const colors: Record<string, string> = {
+                ok: 'green', warning: 'orange', overdue: 'red',
+                done: 'green', done_late: 'volcano', cancelled: 'default', none: 'default',
+              };
+              const labels: Record<string, string> = {
+                ok: 'в работе', warning: 'мало времени', overdue: 'просрочена',
+                done: 'в срок', done_late: 'с опозданием', cancelled: 'отменена', none: '—',
+              };
+              const left = order.sla_left_hours;
+              return (
+                <Space size={6} wrap>
+                  <span>{new Date(order.sla_due_at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>
+                  <Tag color={colors[state]}>{labels[state]}</Tag>
+                  {left != null && (
+                    <Text type={left < 0 ? 'danger' : 'secondary'} style={{ fontSize: 12 }}>
+                      {left > 0 ? `осталось ${left} раб. ч` : `просрочка ${Math.abs(left)} раб. ч`}
+                    </Text>
+                  )}
+                  {order.sla_hours != null && (
+                    <Text type="secondary" style={{ fontSize: 12 }}>норматив {order.sla_hours} раб. ч</Text>
+                  )}
+                </Space>
+              );
+            })()}
+          </Descriptions.Item>
+        )}
+        {order.sla_due_at && (
+          <Descriptions.Item label="Срок по регламенту">
+            {(() => {
+              const state = order.sla_state || 'none';
+              const colors: Record<string, string> = {
+                ok: 'green', warning: 'orange', overdue: 'red',
+                done: 'green', done_late: 'volcano', cancelled: 'default', none: 'default',
+              };
+              const labels: Record<string, string> = {
+                ok: 'в работе', warning: 'мало времени', overdue: 'просрочена',
+                done: 'в срок', done_late: 'с опозданием', cancelled: 'отменена', none: '—',
+              };
+              const left = order.sla_left_hours;
+              return (
+                <Space size={6} wrap>
+                  <span>{new Date(order.sla_due_at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>
+                  <Tag color={colors[state]}>{labels[state]}</Tag>
+                  {left != null && (
+                    <Text type={left < 0 ? 'danger' : 'secondary'} style={{ fontSize: 12 }}>
+                      {left > 0 ? `осталось ${left} раб. ч` : `просрочка ${Math.abs(left)} раб. ч`}
+                    </Text>
+                  )}
+                  {order.sla_hours != null && (
+                    <Text type="secondary" style={{ fontSize: 12 }}>норматив {order.sla_hours} раб. ч</Text>
+                  )}
+                </Space>
+              );
+            })()}
+          </Descriptions.Item>
+        )}
       </Descriptions>
 
       {/* Объединённые заявки */}

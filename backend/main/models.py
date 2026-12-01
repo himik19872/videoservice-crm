@@ -644,9 +644,15 @@ class Order(models.Model):
     confirmed_at = models.DateTimeField(blank=True, null=True, verbose_name=_('Подтверждена'))
     confirmed_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='confirmed_orders', verbose_name=_('Подтвердил'))
     used_materials = models.ManyToManyField('InventoryItem', through='OrderMaterial', blank=True, related_name='used_in_orders', verbose_name=_('Материалы'))
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='created_orders', verbose_name=_('Создал заявку'))
     created_at = models.DateTimeField(auto_now_add=True, verbose_name=_('Дата создания'))
     updated_at = models.DateTimeField(auto_now=True, verbose_name=_('Дата обновления'))
     deadline = models.DateTimeField(blank=True, null=True, verbose_name=_('Срок выполнения'))
+
+    # Регламентный срок по приоритету (считается автоматически, с учётом рабочего графика)
+    sla_due_at = models.DateTimeField(blank=True, null=True, db_index=True,
+        verbose_name=_('Срок по регламенту'))
 
     # Временной интервал визита (когда клиент дома)
     client_available_from = models.TimeField(default='09:00', verbose_name=_('Клиент доступен с'))
@@ -710,6 +716,11 @@ class Order(models.Model):
     def full_address(self):
         """Полный адрес для навигатора"""
         return self.address or f"{self.city}, {self.street_name}, {self.house_number}"
+
+    def sla_state(self, now=None):
+        """Состояние регламентного срока: ok / warning / overdue / done / done_late"""
+        from . import sla as sla_module
+        return sla_module.sla_state(self, now)
 
     def __str__(self):
         return f"Заявка #{self.number} - {self.get_order_type_display()}"
@@ -952,6 +963,18 @@ class SystemSettings(models.Model):
     asterisk_ssh_password = models.CharField(max_length=255, default='96811621', blank=True, verbose_name=_('SSH пароль'))
     asterisk_ssh_port = models.PositiveIntegerField(default=22, verbose_name=_('SSH порт'))
     asterisk_active = models.BooleanField(default=False, verbose_name=_('Интеграция с Asterisk активна'))
+
+    # ═══ Регламент выполнения заявок (SLA) ═══
+    workday_start = models.CharField(max_length=5, default='09:00', blank=True,
+        verbose_name=_('Начало рабочего дня'))
+    workday_end = models.CharField(max_length=5, default='18:00', blank=True,
+        verbose_name=_('Конец рабочего дня'))
+    workdays = models.CharField(max_length=20, default='1,2,3,4,5,6', blank=True,
+        verbose_name=_('Рабочие дни (1=Пн … 7=Вс)'))
+    sla_urgent_hours = models.PositiveIntegerField(default=4, verbose_name=_('Срочный, раб. часов'))
+    sla_high_hours = models.PositiveIntegerField(default=9, verbose_name=_('Высокий, раб. часов'))
+    sla_medium_hours = models.PositiveIntegerField(default=27, verbose_name=_('Средний, раб. часов'))
+    sla_low_hours = models.PositiveIntegerField(default=63, verbose_name=_('Низкий, раб. часов'))
 
     updated_at = models.DateTimeField(auto_now=True, verbose_name=_('Обновлено'))
 
@@ -2826,6 +2849,25 @@ def update_residents_on_building_change(sender, instance, **kwargs):
             if instance.district:
                 update_fields['district'] = instance.district
             Client.objects.filter(pk=client.pk).update(**update_fields)
+
+
+@receiver(post_save, sender=Order)
+def calculate_order_sla_due(sender, instance, created, **kwargs):
+    """
+    Автоматически проставляет регламентный срок заявки при создании
+    и при смене приоритета (срок считается от даты создания).
+    """
+    from . import sla as sla_module
+
+    try:
+        if not instance.sla_due_at:
+            due = sla_module.compute_due_at(instance.created_at, instance.priority)
+            if due:
+                Order.objects.filter(pk=instance.pk).update(sla_due_at=due)
+                instance.sla_due_at = due
+    except Exception:
+        # Расчёт срока не должен ломать создание заявки
+        pass
 
 
 # ══════════════════════════════════════════════════════════════════

@@ -193,6 +193,13 @@ export interface Order {
   problem_at?: string | null;
   problem_by?: number | null;
   problem_by_name?: string;
+  // Регламентные сроки (SLA)
+  created_by?: number | null;
+  created_by_name?: string;
+  sla_due_at?: string | null;
+  sla_state?: 'ok' | 'warning' | 'overdue' | 'done' | 'done_late' | 'cancelled' | 'none';
+  sla_left_hours?: number | null;
+  sla_hours?: number;
 }
 
 export interface EstimateInfo {

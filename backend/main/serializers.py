@@ -447,6 +447,12 @@ class OrderSerializer(serializers.ModelSerializer):
     management_company_name = serializers.SerializerMethodField()
     # Проблемные заявки
     problem_by_name = serializers.SerializerMethodField()
+    # Регламентный срок (SLA) и автор заявки
+    created_by_name = serializers.SerializerMethodField()
+    sla_due_at = serializers.SerializerMethodField()
+    sla_state = serializers.SerializerMethodField()
+    sla_left_hours = serializers.SerializerMethodField()
+    sla_hours = serializers.SerializerMethodField()
 
     class Meta:
         model = Order
@@ -467,6 +473,7 @@ class OrderSerializer(serializers.ModelSerializer):
             'parent_order', 'parent_order_id', 'linked_orders', 'estimates',
             'management_company_id', 'management_company_name',
             'is_problem', 'problem_reason', 'problem_at', 'problem_by', 'problem_by_name',
+            'created_by', 'created_by_name', 'sla_due_at', 'sla_state', 'sla_left_hours', 'sla_hours',
             'created_at', 'updated_at'
         ]
         read_only_fields = [
@@ -475,6 +482,7 @@ class OrderSerializer(serializers.ModelSerializer):
             'created_at', 'updated_at', 'helpers', 'history', 'media', 'issue_orders',
             'latitude', 'longitude',
             'is_problem', 'problem_reason', 'problem_at', 'problem_by', 'problem_by_name',
+            'created_by', 'sla_due_at',
         ]
 
     def get_client_info(self, obj):
@@ -511,6 +519,37 @@ class OrderSerializer(serializers.ModelSerializer):
         if obj.problem_by:
             return obj.problem_by.get_full_name() or obj.problem_by.username
         return ''
+
+    # ── Регламентные сроки ───────────────────────────────────────────
+    def get_created_by_name(self, obj):
+        if obj.created_by:
+            return obj.created_by.get_full_name() or obj.created_by.username
+        return ''
+
+    def _ensure_due(self, obj):
+        if not obj.sla_due_at:
+            from . import sla as sla_module
+            sla_module.ensure_due_at(obj)
+        return obj.sla_due_at
+
+    def get_sla_due_at(self, obj):
+        due = self._ensure_due(obj)
+        return due.isoformat() if due else None
+
+    def get_sla_state(self, obj):
+        from . import sla as sla_module
+        self._ensure_due(obj)
+        return sla_module.sla_state(obj)
+
+    def get_sla_left_hours(self, obj):
+        from . import sla as sla_module
+        self._ensure_due(obj)
+        left = sla_module.sla_left_hours(obj)
+        return round(left, 1) if left is not None else None
+
+    def get_sla_hours(self, obj):
+        from . import sla as sla_module
+        return sla_module.sla_hours_for(obj.priority)
 
     def get_confirmed_by(self, obj):
         if obj.confirmed_by:
