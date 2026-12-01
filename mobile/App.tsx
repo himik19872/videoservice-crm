@@ -72,7 +72,6 @@ function AppStack() {
   const { theme, isDark, toggleTheme } = useTheme();
   const { isOnline, pendingActions } = useOffline();
   const [shiftActive, setShiftActive] = React.useState(false);
-  const stackNavRef = React.useRef<any>(null);
 
   const checkShift = async () => {
     try {
@@ -128,6 +127,15 @@ function AppStack() {
   const headerStyle = { backgroundColor: theme.headerBg };
   const headerTintColor = theme.headerTint;
 
+  // Безопасный переход из шапки (используем глобальный navigationRef)
+  const goTo = (screen: string, params?: any) => {
+    try {
+      if (navigationRef.isReady()) (navigationRef as any).navigate(screen, params);
+    } catch (e) {
+      console.log('[Nav] navigate error:', e);
+    }
+  };
+
   const commonHeaderRight = () => (
     <View style={{ flexDirection: 'row', alignItems: 'center' }}>
       {!isOnline && <Text style={{ color: '#ff4d4f', marginRight: 6, fontSize: 14 }}>📴</Text>}
@@ -137,7 +145,7 @@ function AppStack() {
       <TouchableOpacity onPress={handleManualUpdate} style={styles.themeBtn}>
         <Text style={{ fontSize: 16 }}>🔄</Text>
       </TouchableOpacity>
-      <TouchableOpacity onPress={() => stackNavRef.current?.navigate('ServerSetup')} style={styles.themeBtn}>
+      <TouchableOpacity onPress={() => goTo('ServerSetup')} style={styles.themeBtn}>
         <Text style={{ fontSize: 16 }}>⚙️</Text>
       </TouchableOpacity>
       <TouchableOpacity onPress={toggleTheme} style={styles.themeBtn}>
@@ -146,7 +154,7 @@ function AppStack() {
       <TouchableOpacity onPress={toggleShift} style={[styles.shiftBtn, { backgroundColor: shiftActive ? '#52c41a' : '#fa8c16' }]}>
         <Text style={styles.shiftBtnText}>{shiftActive ? '🟢 Смена' : '▶ Старт'}</Text>
       </TouchableOpacity>
-      <TouchableOpacity onPress={() => stackNavRef.current?.navigate('Profile')} style={styles.logoutBtn}>
+      <TouchableOpacity onPress={() => goTo('Profile')} style={styles.logoutBtn}>
         <Text style={styles.logoutText}>{roleLabel} · Профиль</Text>
       </TouchableOpacity>
     </View>
