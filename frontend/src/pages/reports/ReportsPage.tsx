@@ -62,17 +62,6 @@ const ReportsPage: React.FC = () => {
 
   const DAY_NAMES = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 
-  const slaTag = (state?: string) => {
-    const colors: Record<string, string> = {
-      ok: 'green', warning: 'orange', overdue: 'red',
-      done: 'green', done_late: 'volcano', cancelled: 'default', none: 'default',
-    };
-    const labels: Record<string, string> = {
-      ok: 'в работе', warning: 'мало времени', overdue: 'ПРОСРОЧЕНА',
-      done: 'в срок', done_late: 'с опозданием', cancelled: 'отменена', none: '—',
-    };
-    return <Tag color={colors[state || 'none']}>{labels[state || 'none']}</Tag>;
-  };
 
   const fetchReports = async () => {
     setLoading(true);
