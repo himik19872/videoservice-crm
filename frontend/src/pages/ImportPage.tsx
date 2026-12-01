@@ -38,6 +38,7 @@ const ImportTab: React.FC<{ preset: ImportTabPreset }> = ({ preset }) => {
   const [preview, setPreview] = useState<any[] | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [period, setPeriod] = useState<string>(dayjs().format('YYYY-MM-01'));
+  const [relinking, setRelinking] = useState(false);
   const isCSV = preset.accept === '.csv';
   const isBeward = preset.key === 'beward-ip' || preset.key === 'beward-codes';
   const isErcUpdate = preset.key === 'erc-update';
@@ -89,6 +90,21 @@ const ImportTab: React.FC<{ preset: ImportTabPreset }> = ({ preset }) => {
     setImporting(false);
   };
 
+  // Перепривязка уже импортированных устройств Beward к домам/подъездам
+  const handleRelink = async () => {
+    setRelinking(true);
+    try {
+      const res = await api.post('/import/beward-relink/', {}, { timeout: 600000 });
+      if (res.data.success) {
+        setResult(res.data);
+        message.success(res.data.message || 'Готово');
+      } else message.error(res.data.error || 'Ошибка');
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || e?.message || 'Ошибка');
+    }
+    setRelinking(false);
+  };
+
   return (
     <div>
       <Alert type="info" showIcon style={{ marginBottom: 16 }}
@@ -105,6 +121,17 @@ const ImportTab: React.FC<{ preset: ImportTabPreset }> = ({ preset }) => {
               allowClear={false}
             />
             <Text type="secondary">Все записи будут обновлены на 1-е число выбранного месяца</Text>
+          </div>
+        </Card>
+      )}
+      {isBeward && (
+        <Card size="small" style={{ marginBottom: 16 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <Text strong>Коды не появились в заявках?</Text>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              Перепривязать уже загруженные устройства к домам и подъездам (файл заново не нужен)
+            </Text>
+            <Button onClick={handleRelink} loading={relinking}>🔄 Перепривязать к домам</Button>
           </div>
         </Card>
       )}
@@ -136,8 +163,25 @@ const ImportTab: React.FC<{ preset: ImportTabPreset }> = ({ preset }) => {
             {result.erc_updated != null && <StatBox label="ЕРЦ ~" value={result.erc_updated} color="#fa8c16" />}
             {result.created != null && <StatBox label="Создано" value={result.created} color="#52c41a" />}
             {result.skipped != null && <StatBox label="Пропущено" value={result.skipped} color="#faad14" />}
+            {result.junk != null && <StatBox label="Мусорных строк" value={result.junk} color="#8c8c8c" />}
+            {result.linked != null && <StatBox label="Привязано" value={result.linked} color="#52c41a" />}
+            {result.already != null && <StatBox label="Уже были" value={result.already} color="#1677ff" />}
+            {result.unmatched != null && (
+              <StatBox
+                label="Без дома"
+                value={Array.isArray(result.unmatched) ? result.unmatched.length : result.unmatched}
+                color="#ff4d4f"
+              />
+            )}
             {result.no_building != null && <StatBox label="Без дома" value={result.no_building} color="#ff4d4f" />}
           </div>
+          {(() => {
+            const list: string[] = Array.isArray(result.unmatched) ? result.unmatched : (result.samples || []);
+            return list.length > 0 ? (
+              <Alert type="warning" style={{ marginTop: 12 }} message={`Не найдено в адресной базе: ${list.length}`}
+                description={<ul style={{ margin: 0, paddingLeft: 20, maxHeight: 180, overflow: 'auto' }}>{list.map((a: string, i: number) => <li key={i} style={{ fontSize: 12 }}>{a}</li>)}</ul>} />
+            ) : null;
+          })()}
           {result.errors?.length > 0 && <Alert type="warning" style={{ marginTop: 12 }} message={`Ошибок: ${result.errors.length}`}
             description={<ul style={{ margin: 0, paddingLeft: 20, maxHeight: 150, overflow: 'auto' }}>{result.errors.slice(0, 15).map((e: string, i: number) => <li key={i} style={{ fontSize: 12 }}>{e}</li>)}</ul>} />}
           {result.failed_rows?.length > 0 && (

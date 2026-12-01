@@ -7706,56 +7706,200 @@ def import_erc_update_view(request):
 # Импорт справочника Beward (IP-адреса и коды)
 # ══════════════════════════════════════════════════════════════════
 
-def _find_building_for_beward(address: str, ent_num=None):
+# Служебные слова типов улиц — выкидываются при сравнении названий
+_BEWARD_STREET_TYPE_WORDS = {
+    'ул', 'улица', 'улиц', 'пр', 'просп', 'проспект', 'пркт', 'прт',
+    'ш', 'шоссе', 'б', 'бр', 'бульвар', 'наб', 'набережная', 'пер', 'переулок',
+    'пл', 'площадь', 'аллея', 'дор', 'дорога', 'проезд', 'туп', 'тупик',
+    'мкр', 'микрорайон', 'кв', 'квартал', 'тер', 'территория',
+    'лит', 'литера', 'корп', 'корпус', 'стр', 'строение',
+    'д', 'дом', 'г', 'гор', 'город', 'п', 'пос', 'поселок', 'рп', 'снт', 'днп',
+}
+_BEWARD_STREET_MARKERS = {
+    'ул', 'улица', 'улиц', 'пр', 'просп', 'проспект', 'пркт', 'прт',
+    'ш', 'шоссе', 'б', 'бр', 'бульвар', 'наб', 'набережная', 'пер', 'переулок',
+    'пл', 'площадь', 'аллея', 'дор', 'дорога', 'проезд', 'туп', 'тупик',
+}
+_BEWARD_HOUSE_MARKERS = {'лит', 'литера', 'корп', 'корпус', 'стр', 'строение', 'дом', 'д', 'кв', 'квартира'}
+_BEWARD_CITY_WORDS = {'санкт-петербург', 'спб', 'россия', 'ленинградская', 'область'}
+
+
+def _beward_street_core(value):
+    """Нормализует название улицы: убирает тип (ул./проспект), скобки, пунктуацию, регистр."""
+    import re as _re
+    text = (value or '').lower().replace('ё', 'е')
+    text = _re.sub(r'\([^)]*\)', ' ', text)          # «Гусарская (Пушкин)» → «гусарская»
+    text = _re.sub(r'[^0-9a-zа-я\s\-]', ' ', text)
+    words = [w.strip('-') for w in text.split()]
+    words = [w for w in words if w and w not in _BEWARD_STREET_TYPE_WORDS]
+    return ' '.join(words)
+
+
+def _beward_similarity(a, b):
+    """Похожесть двух нормализованных названий улиц: 0…1."""
+    import difflib
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    wa, wb = set(a.split()), set(b.split())
+    if wa and wb and (wa <= wb or wb <= wa):
+        return 0.95
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+
+def _parse_beward_address(address):
     """
-    Ищет Building по адресу из Beward-файла.
-    Возвращает (building, entrance_obj) или (None, None).
-    Ищет по: улица + номер дома + корпус. Без улицы — только если один результат.
+    Разбирает адрес из файла Beward.
+    «Санкт-Петербург, город Пушкин, Гусарская улица, дом 37, литера А»
+    → {'house': '37', 'korp': '', 'liter': 'А', 'street': 'гусарская', 'city_hint': 'пушкин'}
     """
     import re as _re
-    building = None
-    entrance_obj = None
+    addr = _re.sub(r'\s+', ' ', address or '').strip()
+    low = addr.lower().replace('ё', 'е')
+
+    house = ''
+    m = _re.search(r'(?:дом|д)\s*[.\s]{0,3}\s*(\d+(?:\s*/\s*\d+)?(?:[а-яa-z])?)(?![0-9а-яa-z])', low)
+    if m:
+        house = m.group(1).replace(' ', '')
+    if not house:  # формат без «дом»: «Колпинское шоссе, 63»
+        for part in reversed([p.strip() for p in addr.split(',') if p.strip()]):
+            if _re.fullmatch(r'\d+(?:/\d+)?[а-яa-z]?', part.lower()):
+                house = part.lower()
+                break
+
+    korp = ''
+    mk = _re.search(r'корп\w*\.?\s*(\d+)', low)
+    if mk:
+        korp = mk.group(1)
+
+    liter = ''
+    ml = _re.search(r'литер\w*\.?\s*([а-яa-z])(?![а-яa-z])', low)
+    if ml:
+        liter = ml.group(1).upper()
+
+    parts = [p.strip() for p in addr.split(',') if p.strip()]
+    street_raw = ''
+    # 1) часть, в которой есть слово-тип улицы («ул», «проспект», «переулок»…)
+    for part in reversed(parts):
+        # отрезаем хвост «дом 7» / «д. 7», если улица и дом в одном элементе
+        cut = _re.split(r'\b(?:дом|д)\s*\.?\s*\d', part, maxsplit=1, flags=_re.IGNORECASE)[0].strip()
+        tokens = _re.sub(r'[^0-9a-zа-я\s\-]', ' ', cut.lower().replace('ё', 'е')).split()
+        if any(t in _BEWARD_HOUSE_MARKERS for t in tokens):
+            continue
+        if any(t in _BEWARD_STREET_MARKERS for t in tokens):
+            street_raw = cut
+            break
+    # 2) иначе — последняя часть без цифр, не город/район/литера
+    if not street_raw:
+        for part in reversed(parts):
+            pl = part.lower().replace('ё', 'е')
+            tokens = _re.sub(r'[^0-9a-zа-я\s\-]', ' ', pl).split()
+            if _re.search(r'\d', part) or pl in _BEWARD_CITY_WORDS:
+                continue
+            if any(t in _BEWARD_HOUSE_MARKERS for t in tokens):
+                continue
+            if pl.startswith(('город', 'поселок', 'посёлок', 'район', 'р-н')):
+                continue
+            street_raw = part
+            break
+
+    city_hint = ''
+    mc = _re.search(r'(?:город|поселок|посёлок|пгт|деревня|село|станица)\s+([А-ЯЁA-Z][\w\-]+)', addr)
+    if mc:
+        city_hint = mc.group(1).lower().replace('ё', 'е')
+
+    return {
+        'house': house,
+        'korp': korp,
+        'liter': liter,
+        'street': _beward_street_core(street_raw),
+        'street_raw': street_raw,
+        'city_hint': city_hint,
+    }
+
+
+def _beward_building_index():
+    """Индекс домов по номеру дома — чтобы не делать запрос на каждую строку."""
+    index = {}
+    for b in Building.objects.all().only(
+        'id', 'city', 'district', 'street_name', 'house_number', 'building_number'
+    ).iterator():
+        key = (b.house_number or '').strip().lower()
+        if key:
+            index.setdefault(key, []).append(b)
+    return index
+
+
+def _find_building_for_beward(address: str, ent_num=None, index=None):
+    """
+    Ищет Building по адресу из файла Beward.
+    Возвращает (building, entrance_obj) или (None, None).
+    Сравнение устойчиво к порядку слов: «Александровская ул.» == «ул. Александровская».
+    """
+    import re as _re
     if not address:
         return None, None
 
-    addr = _re.sub(r',(?!\s)', ', ', address)
-    # Дом: «д. 15», «дом 15 корп. 1», «д.15/1»
-    m = _re.search(r'(?:дом|дсм|д\.)\s*(\d+[а-яА-Я]?)\s*(?:корп\.?\s*(\d+)|к\.\s*(\d+))?', addr)
-    house = m.group(1) if m else ''
-    building_num = (m.group(2) or m.group(3)) if m else ''
+    parsed = _parse_beward_address(address)
+    house = parsed['house']
+    if not house:
+        return None, None
 
-    # Улица
-    parts = [p.strip() for p in addr.split(',')]
-    street_candidates = [p for p in parts if any(t in p.lower() for t in
-        ['улица', 'проспект', 'шоссе', 'пр-кт', 'пер', 'переулок', 'бульвар', 'наб', 'пр ', 'аллея'])]
-    street_raw = street_candidates[-1] if street_candidates else (parts[1] if len(parts) > 1 else parts[0] if parts else '')
-    street = street_raw
-    for prefix in ['улица ', 'проспект ', 'переулок ', 'шоссе ', 'бульвар ', 'набережная ']:
-        if street.lower().startswith(prefix):
-            street = street[len(prefix):]
-            break
+    if index is None:
+        index = _beward_building_index()
 
-    if street and house:
-        qs = Building.objects.filter(house_number=house, street_name__icontains=street.strip())
-        if building_num:
-            qs = qs.filter(building_number=building_num)
-        building = qs.first()
+    candidates = list(index.get(house) or [])
+    if not candidates and '/' in house:
+        candidates = list(index.get(house.split('/')[0]) or [])
+    if not candidates:
+        m = _re.match(r'^(\d+)([а-яa-z])$', house)
+        if m:  # 66а → 66 (в базе литера может быть в building_number)
+            candidates = list(index.get(m.group(1)) or [])
+    if not candidates:
+        return None, None
 
-    if not building and house:
-        qs = Building.objects.filter(house_number=house, city__icontains='Санкт')
-        if building_num:
-            qs = qs.filter(building_number=building_num)
-        if qs.count() == 1:
-            building = qs.first()
+    # Если в адресе указан корпус, а в базе у этого дома есть корпуса — нужен именно он
+    if parsed['korp']:
+        numbered = [c for c in candidates if (c.building_number or '').strip()]
+        if numbered and not any((c.building_number or '').strip() == parsed['korp'] for c in numbered):
+            return None, None
 
-    if building and ent_num:
+    best, best_score, best_base = None, 0.0, 0.0
+    for b in candidates:
+        base = _beward_similarity(parsed['street'], _beward_street_core(b.street_name))
+        score = base
+        bnum = (b.building_number or '').strip().upper()
+        if parsed['korp'] and bnum == parsed['korp']:
+            score += 0.2
+        elif parsed['liter'] and bnum == parsed['liter']:
+            score += 0.2
+        if parsed['city_hint']:
+            haystack = f'{b.city} {b.district} {b.street_name}'.lower().replace('ё', 'е')
+            if parsed['city_hint'] in haystack:
+                score += 0.1
+        if score > best_score:
+            best, best_score, best_base = b, score, base
+        elif best is not None and abs(score - best_score) < 1e-9 and \
+                (best.building_number or '').strip() and not (b.building_number or '').strip():
+            best, best_base = b, base  # при равном сходстве предпочитаем дом без корпуса/литеры
+
+    # Названия улиц должны совпадать сами по себе: бонусы за корпус/город только для выбора
+    if best is None or best_base < 0.75:
+        # в деревнях улица в базе пустая — берём дом, если он единственный
+        if len(candidates) == 1 and not (candidates[0].street_name or '').strip() and not parsed['street']:
+            best = candidates[0]
+        else:
+            return None, None
+
+    entrance_obj = None
+    if ent_num:
         try:
-            ent_int = int(ent_num)
-            entrance_obj = building.entrances.filter(number=ent_int).first()
+            entrance_obj = best.entrances.filter(number=int(ent_num)).first()
         except (ValueError, TypeError):
             pass
 
-    return building, entrance_obj
+    return best, entrance_obj
 
 
 @api_view(['POST'])
@@ -7789,6 +7933,7 @@ def import_beward_ip_view(request):
             os.unlink(tmp_path)
 
         created, skipped, with_building = 0, 0, 0
+        building_index = _beward_building_index()
 
         for row in rows:
             region = str(row[0]).strip() if row[0] else ''
@@ -7807,17 +7952,21 @@ def import_beward_ip_view(request):
                 ent_num = entrance_raw
 
             # Находим Building через общий парсер
-            building, entrance_obj = _find_building_for_beward(address, ent_num)
+            building, entrance_obj = _find_building_for_beward(address, ent_num, index=building_index)
+
+            ip_defaults = {
+                'region': region,
+                'address': address,
+                'entrance_number': ent_num,
+            }
+            if building:
+                ip_defaults['building'] = building
+                if entrance_obj:
+                    ip_defaults['entrance'] = entrance_obj
 
             BewardDevice.objects.update_or_create(
                 ip_address=ip_addr,
-                defaults={
-                    'region': region,
-                    'address': address,
-                    'entrance_number': ent_num,
-                    'building': building,
-                    'entrance': entrance_obj,
-                }
+                defaults=ip_defaults,
             )
             if building:
                 with_building += 1
@@ -7871,9 +8020,19 @@ def import_beward_codes_view(request):
         try:
             wb = openpyxl.load_workbook(tmp_path, data_only=True)
             ws = wb.active
-            rows = list(ws.iter_rows(min_row=2, values_only=True))
+            all_rows = list(ws.iter_rows(values_only=True))
         finally:
             os.unlink(tmp_path)
+
+        # Шапка может быть не в первой строке — ищем строку со словом «АДРЕС»
+        header_idx = 0
+        for i, row in enumerate(all_rows[:15]):
+            joined = ' '.join(str(c) for c in row if c).lower()
+            if 'адрес' in joined:
+                header_idx = i
+                break
+        rows = all_rows[header_idx + 1:]
+
         stats = {
             'total_rows': len(rows),
             'entrances_created': 0,
@@ -7881,9 +8040,15 @@ def import_beward_codes_view(request):
             'devices_updated': 0,
             'no_building': 0,
             'skipped': 0,
+            'junk': 0,
+            'errors': [],
+            'unmatched': [],
         }
+        ip_re = re.compile(r'^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$')
+        building_index = _beward_building_index()
 
-        for row in rows:
+        for row_idx, row in enumerate(rows, start=header_idx + 2):
+          try:
             region = str(row[2]).strip() if len(row) > 2 and row[2] else ''
             address = str(row[3]).strip() if len(row) > 3 and row[3] else ''
             entrance_raw = str(row[4]).strip() if len(row) > 4 and row[4] else ''
@@ -7898,6 +8063,17 @@ def import_beward_codes_view(request):
                 stats['skipped'] += 1
                 continue
 
+            # Отсекаем «мусорные» строки: заголовки, итоги, даты вместо адреса
+            parsed = _parse_beward_address(address)
+            if not parsed['house']:
+                stats['junk'] += 1
+                continue
+            if not ip_re.match(ip_addr or ''):
+                ip_addr = ''
+            if not ip_addr and not access_code and not programming_code:
+                stats['junk'] += 1
+                continue
+
             # Парсим номер подъезда
             ent_num = None
             try:
@@ -7910,7 +8086,9 @@ def import_beward_codes_view(request):
                     ent_num = int(m.group(0))
 
             # Находим Building через общий парсер
-            building, entrance_obj = _find_building_for_beward(address, ent_num)
+            building, entrance_obj = _find_building_for_beward(address, ent_num, index=building_index)
+            if not building and len(stats['unmatched']) < 20:
+                stats['unmatched'].append(address)
 
             # Создаём/обновляем BuildingEntrance
             entrance = None
@@ -7950,29 +8128,156 @@ def import_beward_codes_view(request):
                         timezone.get_current_timezone()
                     ) if date_issued and date_issued.tzinfo is None else date_issued
 
+                device_defaults = {
+                    'region': region,
+                    'address': address,
+                    'entrance_number': str(ent_num) if ent_num else entrance_raw,
+                    'access_code': access_code,
+                    'programming_code': programming_code,
+                    'apartment_range': apartment_range,
+                    'date_issued': dt,
+                    'notes': (notes or '')[:1000],
+                }
+                if building:  # привязку не сбрасываем, если дом не найден в этот раз
+                    device_defaults['building'] = building
+                    if entrance:
+                        device_defaults['entrance'] = entrance
+
                 BewardDevice.objects.update_or_create(
                     ip_address=ip_addr,
-                    defaults={
-                        'region': region,
-                        'address': address,
-                        'entrance_number': str(ent_num) if ent_num else entrance_raw,
-                        'access_code': access_code,
-                        'programming_code': programming_code,
-                        'apartment_range': apartment_range,
-                        'date_issued': dt,
-                        'notes': (notes or '')[:1000],
-                        'building': building,
-                        'entrance': entrance,
-                    }
+                    defaults=device_defaults,
                 )
                 stats['devices_updated'] += 1
+          except Exception as row_err:  # одна битая строка не должна ломать весь импорт
+            stats['skipped'] += 1
+            if len(stats['errors']) < 20:
+                stats['errors'].append(f'Строка {row_idx}: {row_err}')
 
         return Response({
             'success': True,
             **stats,
             'message': f'Подъездов: +{stats["entrances_created"]} обновлено {stats["entrances_updated"]}, '
                        f'устройств дополнено: {stats["devices_updated"]}, '
-                       f'не найдено домов: {stats["no_building"]}, пропущено: {stats["skipped"]}',
+                       f'не найдено домов: {stats["no_building"]}, '
+                       f'мусорных строк: {stats["junk"]}, пропущено: {stats["skipped"]}',
+        })
+
+    except Exception as e:
+        import traceback
+        return Response({
+            'success': False,
+            'error': f'Ошибка: {str(e)}',
+            'traceback': traceback.format_exc(),
+        }, status=500)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def import_beward_relink_view(request):
+    """
+    Перепривязка уже импортированных устройств Beward к домам и подъездам.
+    Нужна, если файл импортировался, но адреса не сопоставились и коды не видны в заявках.
+    Ничего не удаляет — только проставляет связи дом/подъезд и коды подъездов.
+    """
+    import re as _re
+    try:
+        from .models import BuildingEntrance
+
+        index = _beward_building_index()
+        stats = {
+            'total': 0,
+            'linked': 0,
+            'already': 0,
+            'unmatched': 0,
+            'entrances_created': 0,
+            'entrances_updated': 0,
+            'samples': [],
+        }
+
+        for dev in BewardDevice.objects.all().iterator():
+            stats['total'] += 1
+            address = (dev.address or '').strip()
+            parsed = _parse_beward_address(address)
+            if not parsed['house']:
+                stats['unmatched'] += 1
+                if address and len(stats['samples']) < 20:
+                    stats['samples'].append(address)
+                continue
+
+            building, _entrance = _find_building_for_beward(address, None, index=index)
+            if not building:
+                stats['unmatched'] += 1
+                if len(stats['samples']) < 20:
+                    stats['samples'].append(address)
+                continue
+
+            changed = []
+            if dev.building_id != building.id:
+                dev.building = building
+                changed.append('building')
+
+            number = None
+            try:
+                number = int(float(str(dev.entrance_number).replace(',', '.')))
+            except (ValueError, TypeError):
+                mm = _re.search(r'\d+', str(dev.entrance_number or ''))
+                if mm:
+                    number = int(mm.group(0))
+
+            if number:
+                entrance_obj, created = BuildingEntrance.objects.get_or_create(
+                    building=building,
+                    number=number,
+                    defaults={'apartments_count': 0},
+                )
+                touched = created
+                if dev.ip_address and entrance_obj.ip_address != dev.ip_address:
+                    entrance_obj.ip_address = dev.ip_address
+                    touched = True
+                if dev.access_code and entrance_obj.access_code != dev.access_code:
+                    entrance_obj.access_code = dev.access_code
+                    touched = True
+                if dev.programming_code and entrance_obj.programming_code != dev.programming_code:
+                    entrance_obj.programming_code = dev.programming_code
+                    touched = True
+                rng = (dev.apartment_range or '').strip()
+                if rng and '-' in rng:
+                    try:
+                        a = int(rng.split('-')[0].strip())
+                        b = int(rng.split('-')[-1].strip())
+                        if not entrance_obj.apartment_from:
+                            entrance_obj.apartment_from = a
+                            touched = True
+                        if not entrance_obj.apartment_to:
+                            entrance_obj.apartment_to = b
+                            touched = True
+                        if not entrance_obj.apartments_count:
+                            entrance_obj.apartments_count = max(0, entrance_obj.apartment_to - entrance_obj.apartment_from + 1)
+                            touched = True
+                    except (ValueError, TypeError):
+                        pass
+                if touched:
+                    entrance_obj.save()
+                if created:
+                    stats['entrances_created'] += 1
+                elif touched:
+                    stats['entrances_updated'] += 1
+                if dev.entrance_id != entrance_obj.id:
+                    dev.entrance = entrance_obj
+                    changed.append('entrance')
+
+            if changed:
+                dev.save(update_fields=changed + ['updated_at'])
+                stats['linked'] += 1
+            else:
+                stats['already'] += 1
+
+        return Response({
+            'success': True,
+            **stats,
+            'message': f'Устройств: {stats["total"]}, привязано: {stats["linked"]}, '
+                       f'уже были привязаны: {stats["already"]}, не найдено домов: {stats["unmatched"]}, '
+                       f'подъездов создано: {stats["entrances_created"]}, обновлено: {stats["entrances_updated"]}',
         })
 
     except Exception as e:
