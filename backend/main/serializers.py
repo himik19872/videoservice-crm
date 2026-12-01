@@ -443,6 +443,8 @@ class OrderSerializer(serializers.ModelSerializer):
         queryset=ManagementCompany.objects.all(), source='management_company', write_only=True, required=False, allow_null=True
     )
     management_company_name = serializers.SerializerMethodField()
+    # Проблемные заявки
+    problem_by_name = serializers.SerializerMethodField()
 
     class Meta:
         model = Order
@@ -462,13 +464,15 @@ class OrderSerializer(serializers.ModelSerializer):
             'entrance_ip', 'entrance_access_code', 'entrance_programming_code',
             'parent_order', 'parent_order_id', 'linked_orders', 'estimates',
             'management_company_id', 'management_company_name',
+            'is_problem', 'problem_reason', 'problem_at', 'problem_by', 'problem_by_name',
             'created_at', 'updated_at'
         ]
         read_only_fields = [
             'id', 'number', 'assigned_at', 'accepted_at', 'started_at',
             'paused_at', 'completed_at', 'confirmed_at', 'confirmed_by',
             'created_at', 'updated_at', 'helpers', 'history', 'media', 'issue_orders',
-            'latitude', 'longitude'
+            'latitude', 'longitude',
+            'is_problem', 'problem_reason', 'problem_at', 'problem_by', 'problem_by_name',
         ]
 
     def get_client_info(self, obj):
@@ -500,6 +504,11 @@ class OrderSerializer(serializers.ModelSerializer):
 
     def get_payment_type_display(self, obj):
         return obj.get_payment_type_display() if obj.payment_type else None
+
+    def get_problem_by_name(self, obj):
+        if obj.problem_by:
+            return obj.problem_by.get_full_name() or obj.problem_by.username
+        return ''
 
     def get_confirmed_by(self, obj):
         if obj.confirmed_by:
@@ -698,6 +707,47 @@ class OrderStatusUpdateSerializer(serializers.ModelSerializer):
     class Meta:
         model = Order
         fields = ['status', 'notes', 'master_id', 'cost', 'payment_type']
+
+
+class OrderUpdateSerializer(OrderStatusUpdateSerializer):
+    """Полное редактирование заявки.
+
+    Расширяет OrderStatusUpdateSerializer: смена статуса/мастера/стоимости
+    продолжает работать из мобильного приложения, а веб-форма «Редактировать
+    заявку» может менять клиента, тип, адрес, описание и приоритет.
+    """
+    client_id = serializers.PrimaryKeyRelatedField(
+        queryset=Client.objects.all(), source='client', required=False, allow_null=True
+    )
+    region_id = serializers.PrimaryKeyRelatedField(
+        queryset=Region.objects.all(), source='region', required=False, allow_null=True
+    )
+    equipment_id = serializers.PrimaryKeyRelatedField(
+        queryset=Equipment.objects.all(), source='equipment', required=False, allow_null=True
+    )
+    building_id = serializers.PrimaryKeyRelatedField(
+        queryset=Building.objects.all(), source='building', required=False, allow_null=True
+    )
+    management_company_id = serializers.PrimaryKeyRelatedField(
+        queryset=ManagementCompany.objects.all(), source='management_company',
+        required=False, allow_null=True
+    )
+
+    class Meta(OrderStatusUpdateSerializer.Meta):
+        fields = OrderStatusUpdateSerializer.Meta.fields + [
+            'order_type', 'client_id', 'region_id', 'equipment_id', 'building_id',
+            'management_company_id', 'city', 'street_name', 'house_number',
+            'building_number', 'apartment', 'entrance', 'address', 'description',
+            'priority', 'photo_report_required', 'deadline', 'scheduled_at',
+        ]
+
+    def update(self, instance, validated_data):
+        # Если сменили клиента и не указали дом — подставляем дом из карточки клиента
+        if validated_data.get('client') is not None and 'building' not in validated_data:
+            client = validated_data['client']
+            if client.building_id:
+                validated_data['building'] = client.building
+        return super().update(instance, validated_data)
 
 
 class BuildingSerializer(serializers.ModelSerializer):

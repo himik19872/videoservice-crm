@@ -15,6 +15,7 @@ const OrdersEditPage: React.FC = () => {
   const [clientOptions, setClientOptions] = useState<{ value: number; label: string }[]>([]);
   const [masters, setMasters] = useState<Master[]>([]);
   const [clientSearching, setClientSearching] = useState(false);
+  const [orderNumber, setOrderNumber] = useState('');
   const [form] = Form.useForm();
 
   useEffect(() => {
@@ -34,6 +35,7 @@ const OrdersEditPage: React.FC = () => {
     try {
       const response = await api.get(`/orders/${id}/`);
       const orderData = response.data;
+      setOrderNumber(orderData.number || '');
       form.setFieldsValue({
         client_id: orderData.client_id || orderData.client?.id,
         region_id: orderData.region_id || orderData.region?.id,
@@ -94,7 +96,7 @@ const OrdersEditPage: React.FC = () => {
 
   return (
     <Card>
-      <Title level={3}>Редактировать заявку</Title>
+      <Title level={3}>Редактировать заявку {orderNumber ? `№ ${orderNumber}` : ''}</Title>
       <Form form={form} layout="vertical" onFinish={onFinish} style={{ maxWidth: 600 }}>
         <Form.Item name="client_id" label="Клиент" rules={[{ required: true }]}>
           <Select

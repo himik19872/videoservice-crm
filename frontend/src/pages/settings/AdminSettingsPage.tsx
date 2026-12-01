@@ -195,7 +195,7 @@ const BASE_ROLE_PERMISSIONS: Record<string, string[]> = {
   chief_engineer: ['orders_view_all', 'orders_edit', 'orders_assign', 'equipment_view', 'equipment_manage', 'inventory_view', 'clients_view',
     'beward_view', 'beward_edit', 'buildings_view', 'companies_view',
     'estimates_view', 'estimates_manage', 'estimates_work', 'messages_view', 'messages_send'],
-  supervisor: ['orders_view_all', 'orders_edit', 'orders_assign', 'orders_confirm', 'clients_view', 'masters_view', 'equipment_view', 'inventory_view', 'buildings_view',
+  supervisor: ['orders_view_all', 'orders_create', 'orders_edit', 'orders_assign', 'orders_confirm', 'clients_view', 'masters_view', 'equipment_view', 'inventory_view', 'buildings_view',
     'beward_view', 'beward_edit', 'companies_view', 'tariffs_view',
     'estimates_view', 'estimates_work', 'messages_view', 'messages_send'],
   tech_director: ['orders_view_all', 'orders_edit', 'orders_assign', 'orders_confirm', 'clients_view', 'masters_view', 'masters_manage', 'equipment_view', 'equipment_manage', 'inventory_view', 'inventory_manage', 'payments_view', 'salary_view', 'reports_view', 'buildings_view', 'buildings_manage',

@@ -9,8 +9,16 @@ export interface User {
   email: string;
   first_name: string;
   last_name: string;
-  role: 'admin' | 'dispatcher' | 'master';
+  role: 'admin' | 'dispatcher' | 'master' | 'installer' | 'engineer' | 'chief_engineer'
+    | 'supervisor' | 'tech_director' | 'executive_director' | 'general_director'
+    | 'accountant' | 'cashier' | 'clerk' | 'secretary';
   master_profile?: { id: number; phone: string; region: number };
+  profile?: {
+    role?: string;
+    phone?: string;
+    permissions?: Record<string, boolean | string>;
+    access_scope?: string;
+  };
 }
 
 export interface Region {
@@ -47,6 +55,7 @@ export interface Order {
   region_info?: { id: number; name: string };
   master_info?: { id: number; full_name: string; phone: string };
   master?: Master | null;
+  helpers?: { id: number; username?: string; full_name: string }[];
   status: string;
   description: string;
   address: string;
@@ -55,6 +64,8 @@ export interface Order {
   payment_type?: string | null;
   is_paid?: boolean;
   photo_report_required?: boolean;
+  client_available_from?: string;
+  client_available_to?: string;
   city?: string;
   street_name?: string;
   house_number?: string;

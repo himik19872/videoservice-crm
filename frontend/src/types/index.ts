@@ -188,6 +188,11 @@ export interface Order {
   estimates?: EstimateInfo[];
   management_company_id?: number | null;
   management_company_name?: string | null;
+  is_problem?: boolean;
+  problem_reason?: string;
+  problem_at?: string | null;
+  problem_by?: number | null;
+  problem_by_name?: string;
 }
 
 export interface EstimateInfo {

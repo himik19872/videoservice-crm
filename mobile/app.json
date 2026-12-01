@@ -2,7 +2,7 @@
   "expo": {
     "name": "VideoService",
     "slug": "videoservice",
-    "version": "1.0.25",
+    "version": "1.0.31",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -28,7 +28,7 @@
         "backgroundColor": "#1677ff"
       },
       "package": "com.videoservice.app",
-      "versionCode": 31,
+      "versionCode": 37,
       "permissions": [
         "android.permission.ACCESS_COARSE_LOCATION",
         "android.permission.ACCESS_FINE_LOCATION",

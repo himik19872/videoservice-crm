@@ -83,7 +83,7 @@ const OrdersConfirmPage: React.FC = () => {
     return colors[type] || 'default';
   };
 
-  const columns = [
+  const columns: any[] = [
     {
       title: 'Номер',
       dataIndex: 'number',
@@ -135,6 +135,30 @@ const OrdersConfirmPage: React.FC = () => {
       key: 'region',
       width: 100,
       render: (_: any, record: Order) => record.region_info?.name || record.region?.name || '-',
+    },
+    {
+      title: 'Адрес',
+      key: 'address',
+      width: 240,
+      render: (_: any, record: Order) => (
+        <div style={{ whiteSpace: 'normal', wordBreak: 'break-word', lineHeight: 1.35 }}>
+          {record.address || '-'}
+        </div>
+      ),
+    },
+    {
+      title: 'Что сделал мастер',
+      key: 'completion_note',
+      width: 320,
+      render: (_: any, record: Order) => {
+        const completedHistory = ((record.history || []) as any[])
+          .filter(h => h.new_status === 'completed' && (h.notes || '').trim())
+          .sort((a, b) => new Date(a.changed_at || 0).getTime() - new Date(b.changed_at || 0).getTime());
+        const note = completedHistory.length ? completedHistory[completedHistory.length - 1].notes : '';
+        return note
+          ? <div style={{ whiteSpace: 'normal', wordBreak: 'break-word', lineHeight: 1.35 }}>{note}</div>
+          : <span style={{ color: '#bbb' }}>не указано</span>;
+      },
     },
     {
       title: 'Выполнено',
@@ -193,6 +217,7 @@ const OrdersConfirmPage: React.FC = () => {
           dataSource={orders}
           rowKey="id"
           loading={loading}
+          scroll={{ x: 1500 }}
           pagination={{ pageSize: 20 }}
           locale={{ emptyText: 'Нет заявок, ожидающих подтверждения' }}
         />

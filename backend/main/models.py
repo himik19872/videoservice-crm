@@ -659,6 +659,15 @@ class Order(models.Model):
     management_company = models.ForeignKey('ManagementCompany', on_delete=models.SET_NULL, null=True, blank=True,
         related_name='orders', verbose_name=_('Управляющая компания'))
 
+    # ── Проблемные заявки ────────────────────────────────────────────────
+    is_problem = models.BooleanField(default=False, db_index=True, verbose_name=_('Проблемная'))
+    problem_reason = models.TextField(blank=True, default='', verbose_name=_('Причина проблемы'))
+    problem_at = models.DateTimeField(null=True, blank=True, verbose_name=_('Помечена проблемной'))
+    problem_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='problem_orders', verbose_name=_('Пометил'))
+    problem_prev_status = models.CharField(max_length=20, blank=True, default='',
+        verbose_name=_('Статус до пометки'))
+
     class Meta:
         verbose_name = _('Заявка')
         verbose_name_plural = _('Заявки')

@@ -367,7 +367,11 @@ const OrdersCreatePage: React.FC = () => {
           </Select>
         </Form.Item>
 
-        <Form.Item name="helper_ids" label="👥 Помощники">
+        <Form.Item
+          name="helper_ids"
+          label="👥 Помощники"
+          extra="Помощник видит заявку в своём мобильном приложении, но исполнителем остаётся назначенный мастер"
+        >
           <Select mode="multiple" placeholder="Выберите сотрудников" allowClear>
             {users.map((u: any) => (
               <Select.Option key={u.id} value={u.id}>{u.full_name || u.username} ({u.role})</Select.Option>

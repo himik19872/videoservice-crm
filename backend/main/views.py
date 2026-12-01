@@ -13,6 +13,7 @@ from django.utils import timezone
 from django.shortcuts import get_object_or_404
 from django.http import HttpResponse
 from datetime import timedelta
+import threading
 from .models import Region, Master, Client, Equipment, Order, OrderHistory, Report, Building, TraccarSettings, TraccarDevice, SystemSettings, UserProfile, WorkShift, OrderMedia, PushToken
 from .models import AuditLog
 from .models import MaxBotSettings, MaxUserLink
@@ -38,7 +39,7 @@ from django.db.models import Q
 from .serializers import (
     RegionSerializer, MasterSerializer, ClientSerializer,
     EquipmentSerializer, OrderSerializer, OrderCreateSerializer,
-    OrderStatusUpdateSerializer, ReportSerializer, UserSerializer, LoginSerializer,
+    OrderStatusUpdateSerializer, OrderUpdateSerializer, ReportSerializer, UserSerializer, LoginSerializer,
     BuildingSerializer, BuildingDetailSerializer, TraccarSettingsSerializer, TraccarDeviceSerializer,
     SystemSettingsSerializer, UserProfileSerializer, WorkShiftSerializer, OrderMediaSerializer, PushTokenSerializer
 )
@@ -64,6 +65,26 @@ from .serializers import ApartmentSerializer, ApartmentDetailSerializer
 from .serializers import AuditLogSerializer
 from .serializers import ReturnRequestSerializer, ReturnOrderSerializer, ReturnOrderItemSerializer
 from .serializers import AppVersionSerializer  # noqa
+
+
+def run_in_background(func, *args, **kwargs):
+    """Выполнить уведомление в фоне, чтобы не задерживать ответ API.
+
+    Отправка push/Telegram/Max может занимать десятки секунд (внешние API),
+    из-за чего мобильное приложение получало таймаут и показывало ошибку,
+    хотя заявка уже была сохранена.
+    """
+    def _runner():
+        from django.db import close_old_connections
+        close_old_connections()
+        try:
+            func(*args, **kwargs)
+        except Exception as e:
+            print(f'[BG] {getattr(func, "__name__", "task")} error: {e}')
+        finally:
+            close_old_connections()
+
+    threading.Thread(target=_runner, daemon=True).start()
 
 
 class RegionViewSet(viewsets.ModelViewSet):
@@ -973,8 +994,8 @@ class OrderViewSet(viewsets.ModelViewSet):
     queryset = Order.objects.all()
     serializer_class = OrderSerializer
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ['status', 'order_type', 'priority', 'master', 'region', 'client']
-    search_fields = ['number', 'address', 'description', 'city', 'street_name', 'client__first_name', 'client__last_name']
+    filterset_fields = ['status', 'order_type', 'priority', 'master', 'region', 'client', 'is_problem']
+    search_fields = ['number', 'address', 'description', 'city', 'street_name', 'client__name']
     ordering_fields = ['created_at', 'priority', 'status', 'cost', 'master__user__last_name', 'region__name', 'address', 'city', 'street_name', 'number', 'order_type']
 
     @action(detail=True, methods=['post'])
@@ -1049,6 +1070,12 @@ class OrderViewSet(viewsets.ModelViewSet):
 
         role = profile.role
 
+        # Явно выданное администратором право «видеть все заявки»
+        # (проверяем только персональные переопределения, не базовые права роли)
+        custom_perms = getattr(profile, 'permissions', None) or {}
+        if custom_perms.get('orders_view_all') in (True, 'true'):
+            return queryset
+
         # Админ, диспетчер, главный инженер, начальник сервисной службы, техдиректор, исполнительный, гендиректор — видят все заявки
         if role in ('admin', 'dispatcher', 'chief_engineer', 'supervisor', 'tech_director', 'executive_director', 'general_director'):
             return queryset
@@ -1076,34 +1103,46 @@ class OrderViewSet(viewsets.ModelViewSet):
         order = serializer.save()
 
         # Создаем запись в истории
+        helper_names = ', '.join(
+            u.get_full_name() or u.username for u in order.helpers.all()
+        )
         OrderHistory.objects.create(
             order=order,
             changed_by=request.user,
             old_status='',
-            new_status=order.status
+            new_status=order.status,
+            notes=f'Помощники: {helper_names}' if helper_names else '',
         )
 
-        # Уведомляем диспетчеров и админов о новой заявке
-        from django.contrib.auth.models import User
-        staff_users = User.objects.filter(
-            profile__role__in=['admin', 'dispatcher', 'secretary', 'operator']
-        ).exclude(id=request.user.id)
-        for u in staff_users:
-            try:
-                send_push_notification(
-                    u.id,
-                    '🆕 Новая заявка',
-                    f'#{order.number} — {order.get_order_type_display()}, {order.address or order.full_address}'
-                )
-            except Exception:
-                pass
+        # Уведомляем диспетчеров и админов о новой заявке (в фоне)
+        initiator_id = request.user.id
+        order_number = order.number
+        order_type_label = order.get_order_type_display()
+        order_address = order.address or order.full_address
+
+        def _notify_new_order():
+            from django.contrib.auth.models import User
+            staff_users = User.objects.filter(
+                profile__role__in=['admin', 'dispatcher', 'secretary', 'operator']
+            ).exclude(id=initiator_id)
+            for u in staff_users:
+                try:
+                    send_push_notification(
+                        u.id,
+                        '🆕 Новая заявка',
+                        f'#{order_number} — {order_type_label}, {order_address}'
+                    )
+                except Exception:
+                    pass
+
+        run_in_background(_notify_new_order)
 
         return Response(OrderSerializer(order).data, status=status.HTTP_201_CREATED)
 
     def update(self, request, *args, **kwargs):
         partial = kwargs.pop('partial', False)
         instance = self.get_object()
-        serializer = OrderStatusUpdateSerializer(instance, data=request.data, partial=partial)
+        serializer = OrderUpdateSerializer(instance, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
 
         new_status = request.data.get('status', instance.status)
@@ -1125,7 +1164,30 @@ class OrderViewSet(viewsets.ModelViewSet):
 
         old_status = instance.status
         old_master_id = instance.master_id
-        notes = request.data.get('notes', '')
+        notes = (request.data.get('notes') or '').strip()
+        new_status_value = request.data.get('status') or instance.status
+
+        # Проверки — ДО сохранения. Раньше статус уже записывался в БД,
+        # а потом возвращалась ошибка 400: приложение показывало сбой,
+        # хотя заявка фактически менялась.
+        if new_status_value != old_status:
+            if new_status_value == 'paused' and not notes:
+                return Response(
+                    {'error': 'Для статуса "На паузе" обязательно укажите причину (notes)'},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+            if new_status_value == 'completed':
+                if not notes:
+                    return Response(
+                        {'error': 'Для завершения заявки обязательно оставьте комментарий о проделанной работе'},
+                        status=status.HTTP_400_BAD_REQUEST
+                    )
+                if instance.photo_report_required and not instance.media.exists():
+                    return Response(
+                        {'error': 'Для этой заявки требуется фото/видео отчёт. Прикрепите файлы перед завершением.'},
+                        status=status.HTTP_400_BAD_REQUEST
+                    )
+
         order = serializer.save()
 
         # Если статус изменился, создаем запись в истории
@@ -1181,41 +1243,53 @@ class OrderViewSet(viewsets.ModelViewSet):
             if notes:
                 notification_body += f' — {notes[:80]}'
 
-            # Уведомляем всех, кроме инициатора
-            from django.contrib.auth.models import User
+            # Уведомления — в фоне: внешние API могут отвечать десятки секунд,
+            # а ответ приложению нужен сразу после сохранения.
             staff_roles = ['admin', 'dispatcher', 'chief_engineer', 'tech_director',
                           'executive_director', 'general_director', 'supervisor',
                           'secretary', 'clerk']
-            staff_users = User.objects.filter(
-                profile__role__in=staff_roles
-            ).exclude(id=request.user.id)
+            initiator_id = request.user.id
+            order_id = order.id
+            order_number = order.number
+            order_status = order.status
+            notif_title = notification_title
+            notif_body = notification_body
+            important = order.status in ('need_help',)
+            notify_assigned_master_id = (
+                order.master.user_id if order.status == 'assigned' and order.master_id else None
+            )
 
-            for u in staff_users:
-                try:
-                    send_push_notification(
-                        u.id, notification_title, notification_body,
-                        data={
-                            'type': 'order_status',
-                            'order_id': order.id,
-                            'order_number': order.number,
-                            'status': order.status,
-                            'important': order.status in ('need_help',),
-                        }
-                    )
-                except Exception:
-                    pass
+            def _notify_status_change():
+                from django.contrib.auth.models import User
+                staff_users = User.objects.filter(
+                    profile__role__in=staff_roles
+                ).exclude(id=initiator_id)
+                for u in staff_users:
+                    try:
+                        send_push_notification(
+                            u.id, notif_title, notif_body,
+                            data={
+                                'type': 'order_status',
+                                'order_id': order_id,
+                                'order_number': order_number,
+                                'status': order_status,
+                                'important': important,
+                            }
+                        )
+                    except Exception:
+                        pass
+                if notify_assigned_master_id:
+                    try:
+                        send_push_notification(
+                            notify_assigned_master_id,
+                            f'🔔 Вам назначена заявка #{order_number}',
+                            notif_body,
+                            data={'type': 'order_assigned', 'order_id': order_id, 'order_number': order_number}
+                        )
+                    except Exception:
+                        pass
 
-            # Если назначен мастер — уведомляем мастера отдельно
-            if order.status == 'assigned' and order.master_id:
-                try:
-                    send_push_notification(
-                        order.master.user_id,
-                        f'🔔 Вам назначена заявка #{order.number}',
-                        notification_body,
-                        data={'type': 'order_assigned', 'order_id': order.id, 'order_number': order.number}
-                    )
-                except Exception:
-                    pass
+            run_in_background(_notify_status_change)
 
             now = timezone.now()
             status_time_map = {
@@ -1227,28 +1301,9 @@ class OrderViewSet(viewsets.ModelViewSet):
                 'confirmed': 'confirmed_at',
             }
 
-            # Если переводим в completed и foto_report_required — проверяем медиа
-            if order.status == 'completed' and order.photo_report_required:
-                if not order.media.exists():
-                    return Response(
-                        {'error': 'Для этой заявки требуется фото/видео отчёт. Прикрепите файлы перед завершением.'},
-                        status=status.HTTP_400_BAD_REQUEST
-                    )
             field = status_time_map.get(order.status)
             if field and not getattr(order, field):
                 setattr(order, field, now)
-
-            # Если на паузе или завершена — обязательный комментарий
-            if order.status == 'paused' and not notes:
-                return Response(
-                    {'error': 'Для статуса "На паузе" обязательно укажите причину (notes)'},
-                    status=status.HTTP_400_BAD_REQUEST
-                )
-            if order.status == 'completed' and not notes:
-                return Response(
-                    {'error': 'Для завершения заявки обязательно оставьте комментарий о проделанной работе'},
-                    status=status.HTTP_400_BAD_REQUEST
-                )
 
             # GPS-позиция мастера при смене статуса
             master_lat = request.data.get('master_lat')
@@ -1545,25 +1600,40 @@ tr:nth-child(even) {{ background: #f9f9f9; }}
             notes=f'Заявка назначена: {assigned_name}'
         )
 
-        # Уведомление сотруднику
-        if master:
-            send_push_notification(master.user_id,
-                'Новая заявка',
-                f'#{order.number} — {order.get_order_type_display()}, {order.address}')
+        # Уведомление сотруднику и клиенту — в фоне, чтобы не задерживать ответ
+        notify_user_id = master.user_id if master else None
+        notify_master_phone = master.phone if master else 'не указан'
+        order_number = order.number
+        order_type_label = order.get_order_type_display()
+        order_address = order.address
+        order_full_address = order.full_address
+        client_id = order.client_id
 
-        if order.client:
-            try:
-                from .max_service import notify_client_order_assigned
-                notify_client_order_assigned(
-                    client_id=order.client_id,
-                    order_number=order.number,
-                    order_type=order.get_order_type_display(),
-                    address=order.full_address,
-                    master_name=assigned_name,
-                    master_phone=master.phone if master else 'не указан',
-                )
-            except Exception:
-                pass
+        def _notify_assign():
+            if notify_user_id:
+                try:
+                    send_push_notification(
+                        notify_user_id,
+                        'Новая заявка',
+                        f'#{order_number} — {order_type_label}, {order_address}'
+                    )
+                except Exception:
+                    pass
+            if client_id:
+                try:
+                    from .max_service import notify_client_order_assigned
+                    notify_client_order_assigned(
+                        client_id=client_id,
+                        order_number=order_number,
+                        order_type=order_type_label,
+                        address=order_full_address,
+                        master_name=assigned_name,
+                        master_phone=notify_master_phone,
+                    )
+                except Exception:
+                    pass
+
+        run_in_background(_notify_assign)
 
         return Response(OrderSerializer(order).data)
 
@@ -1797,16 +1867,81 @@ tr:nth-child(even) {{ background: #f9f9f9; }}
     def helpers(self, request, pk=None):
         """Добавить/убрать помощников к заявке"""
         order = self.get_object()
-        helper_ids = request.data.get('helper_ids', [])
-        if not helper_ids:
+        if 'helper_ids' not in request.data:
             return Response({'error': 'Укажите helper_ids (список ID пользователей)'}, status=400)
+        helper_ids = request.data.get('helper_ids') or []
         from django.contrib.auth.models import User as AuthUser
         users = AuthUser.objects.filter(id__in=helper_ids)
+        old_names = ', '.join(u.get_full_name() or u.username for u in order.helpers.all()) or '—'
         order.helpers.set(users)
+        new_names = ', '.join(u.get_full_name() or u.username for u in users) or '—'
+        OrderHistory.objects.create(
+            order=order,
+            changed_by=request.user,
+            old_status=order.status,
+            new_status=order.status,
+            notes=f'Помощники: {old_names} → {new_names}',
+        )
         return Response({
             'ok': True,
             'helpers': [{'id': u.id, 'username': u.username, 'full_name': u.get_full_name() or u.username} for u in users]
         })
+
+    @action(detail=True, methods=['post'])
+    def mark_problem(self, request, pk=None):
+        """Пометить заявку как проблемную (с причиной)."""
+        order = self.get_object()
+        reason = (request.data.get('reason') or '').strip()
+        if not reason:
+            return Response({'error': 'Укажите причину проблемы'}, status=status.HTTP_400_BAD_REQUEST)
+        if order.is_problem:
+            return Response({'error': 'Заявка уже помечена как проблемная'}, status=status.HTTP_400_BAD_REQUEST)
+
+        order.is_problem = True
+        order.problem_reason = reason
+        order.problem_at = timezone.now()
+        order.problem_by = request.user
+        order.problem_prev_status = order.status
+        order.save(update_fields=[
+            'is_problem', 'problem_reason', 'problem_at', 'problem_by',
+            'problem_prev_status', 'updated_at',
+        ])
+        OrderHistory.objects.create(
+            order=order, changed_by=request.user,
+            old_status=order.status, new_status=order.status,
+            notes=f'⚠️ Помечена как проблемная: {reason}',
+        )
+        return Response(OrderSerializer(order).data)
+
+    @action(detail=True, methods=['post'])
+    def resolve_problem(self, request, pk=None):
+        """Вернуть проблемную заявку в работу."""
+        order = self.get_object()
+        if not order.is_problem:
+            return Response({'error': 'Заявка не помечена как проблемная'}, status=status.HTTP_400_BAD_REQUEST)
+
+        notes = (request.data.get('notes') or '').strip()
+        restore_status = request.data.get('restore_status') or order.problem_prev_status or 'in_progress'
+        if restore_status not in dict(Order.STATUS_CHOICES):
+            restore_status = 'in_progress'
+
+        old_status = order.status
+        order.is_problem = False
+        order.problem_reason = ''
+        order.problem_at = None
+        order.problem_by = None
+        order.problem_prev_status = ''
+        order.status = restore_status
+        order.save(update_fields=[
+            'is_problem', 'problem_reason', 'problem_at', 'problem_by',
+            'problem_prev_status', 'status', 'updated_at',
+        ])
+        OrderHistory.objects.create(
+            order=order, changed_by=request.user,
+            old_status=old_status, new_status=restore_status,
+            notes='✅ Проблема решена, заявка возвращена в работу' + (f': {notes}' if notes else ''),
+        )
+        return Response(OrderSerializer(order).data)
 
     @action(detail=True, methods=['post'])
     def cancel(self, request, pk=None):
@@ -1868,25 +2003,33 @@ tr:nth-child(even) {{ background: #f9f9f9; }}
             io.completed_at = timezone.now()
             io.save()
 
-        # Max-уведомление клиенту: заявка подтверждена диспетчером
+        # Max-уведомление клиенту: заявка подтверждена диспетчером (в фоне)
         if order.client:
-            try:
-                from .max_service import notify_client_order_confirmed
-                media_files = order.media.all()
-                has_photos = any(m.file_type == 'image' for m in media_files)
-                has_videos = any(m.file_type == 'video' for m in media_files)
-                master_name = order.master.user.get_full_name() or order.master.user.username if order.master else '—'
-                notify_client_order_confirmed(
-                    client_id=order.client_id,
-                    order_number=order.number,
-                    order_type=order.get_order_type_display(),
-                    address=order.full_address,
-                    has_photos=has_photos,
-                    has_videos=has_videos,
-                    master_name=master_name,
-                )
-            except Exception:
-                pass
+            client_id = order.client_id
+            order_number = order.number
+            order_type_label = order.get_order_type_display()
+            order_address = order.full_address
+            media_files = list(order.media.all())
+            has_photos = any(m.file_type == 'image' for m in media_files)
+            has_videos = any(m.file_type == 'video' for m in media_files)
+            master_name = order.master.user.get_full_name() or order.master.user.username if order.master else '—'
+
+            def _notify_client_confirmed():
+                try:
+                    from .max_service import notify_client_order_confirmed
+                    notify_client_order_confirmed(
+                        client_id=client_id,
+                        order_number=order_number,
+                        order_type=order_type_label,
+                        address=order_address,
+                        has_photos=has_photos,
+                        has_videos=has_videos,
+                        master_name=master_name,
+                    )
+                except Exception:
+                    pass
+
+            run_in_background(_notify_client_confirmed)
 
         return Response(OrderSerializer(order).data)
 

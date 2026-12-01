@@ -66,7 +66,7 @@ ROLE_PERMISSIONS = {
         'messages_view', 'messages_send',
     }),
     'supervisor': frozenset({
-        'orders_view_all', 'orders_edit', 'orders_assign', 'orders_confirm', 'clients_view',
+        'orders_view_all', 'orders_create', 'orders_edit', 'orders_assign', 'orders_confirm', 'clients_view',
         'masters_view', 'equipment_view', 'inventory_view', 'buildings_view', 'beward_view',
         'beward_edit', 'companies_view', 'tariffs_view', 'estimates_view', 'estimates_work',
         'messages_view', 'messages_send',
@@ -147,7 +147,7 @@ MODULE_RULES = [
                                 'update': 'clients_edit', 'delete': 'clients_delete'}),
     (r'^/api/bank-accounts/', {'read': 'estimates_view', 'create': 'estimates_invoice',
                                'update': 'estimates_invoice', 'delete': 'estimates_invoice'}),
-    (r'^/api/masters/', {'read': 'masters_view', 'create': 'masters_manage',
+    (r'^/api/masters/', {'read': None, 'create': 'masters_manage',
                          'update': 'masters_manage', 'delete': 'masters_manage'}),
     (r'^/api/equipment/', {'read': 'equipment_view', 'create': 'equipment_manage',
                            'update': 'equipment_manage', 'delete': 'equipment_manage'}),

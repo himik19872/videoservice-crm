@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View, Text, ScrollView, TouchableOpacity, StyleSheet,
   ActivityIndicator, Alert, Linking, Image, Modal, TextInput,
@@ -9,6 +9,7 @@ import * as Location from 'expo-location';
 import api from '../services/api';
 import { useTheme } from '../contexts/ThemeContext';
 import { useOffline, cacheSingleOrder, getCachedOrders } from '../contexts/OfflineContext';
+import { useAuth } from '../contexts/AuthContext';
 import type { Order } from '../types';
 
 interface Props {
@@ -32,9 +33,11 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   const { id } = route.params;
   const { theme, isDark } = useTheme();
   const { isOnline, addPendingAction } = useOffline();
+  const { user } = useAuth();
   const [order, setOrder] = useState<Order | null>(null);
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
+  const statusSavingRef = useRef(false);
   const [media, setMedia] = useState<any[]>([]);
   const [issueOrders, setIssueOrders] = useState<any[]>([]);
   const [usedMaterials, setUsedMaterials] = useState<any[]>([]);
@@ -293,9 +296,9 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   };
 
   const changeStatus = async (status: string, notes = '') => {
-    // Если закрываем заявку (completed) — требуем комментарий
-    if (status === 'completed' && (!notes || !notes.trim())) {
-      setPendingStatus('completed');
+    // Для завершения и паузы комментарий обязателен (требование бэкенда)
+    if ((status === 'completed' || status === 'paused') && (!notes || !notes.trim())) {
+      setPendingStatus(status);
       setCommentText('');
       setCommentModal(true);
       return;
@@ -305,15 +308,38 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   };
 
   const doChangeStatus = async (status: string, notes: string) => {
-    setUpdating(true);
+    if (!order) return;
+    if (statusSavingRef.current) return; // не запускаем параллельные смены статуса
+
+    const prevStatus = order.status;
+    statusSavingRef.current = true;
     setCommentModal(false);
+    setUpdating(true);
+
+    // 1. Сразу показываем новый статус (оптимистичное обновление):
+    //    мастер видит результат мгновенно, запрос уходит в фоне.
+    setOrder(prev => prev ? { ...prev, status } : prev);
+
     try {
+      // 2. GPS не должен задерживать смену статуса:
+      //    берём последнюю известную позицию, иначе ждём не дольше 2 секунд
       let gps: any = {};
       try {
-        const { status: perm } = await Location.requestForegroundPermissionsAsync();
+        const { status: perm } = await Location.getForegroundPermissionsAsync();
         if (perm === 'granted') {
-          const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-          gps = { master_lat: pos.coords.latitude, master_lon: pos.coords.longitude };
+          let pos: any = await Location.getLastKnownPositionAsync({ maxAge: 10 * 60 * 1000 });
+          if (!pos) {
+            pos = await Promise.race([
+              Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+              new Promise(resolve => setTimeout(() => resolve(null), 2000)),
+            ]);
+          }
+          if (pos?.coords) {
+            gps = { master_lat: pos.coords.latitude, master_lon: pos.coords.longitude };
+          }
+        } else {
+          // Разрешение не выдано — просим в фоне, но ответ не ждём
+          Location.requestForegroundPermissionsAsync().catch(() => {});
         }
       } catch (e) {}
 
@@ -325,17 +351,33 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
           description: `Смена статуса на "${statusLabels[status]}" для заявки ${order?.number}`,
         });
         Alert.alert('Сохранено офлайн', 'Изменение будет отправлено при восстановлении связи');
-        setOrder((prev) => prev ? { ...prev, status } : prev);
-      } else {
-        const payload: any = { status, ...gps };
-        if (notes) payload.notes = notes;
-        const res = await api.patch(`/orders/${id}/`, payload);
+        return;
+      }
+
+      const payload: any = { status, ...gps };
+      if (notes) payload.notes = notes;
+
+      try {
+        const res = await api.patch(`/orders/${id}/`, payload, { timeout: 30000 });
         setOrder(res.data);
+      } catch (err: any) {
+        // Сервер мог применить изменение, но ответ не дошёл — перечитываем
+        let serverStatus: string | undefined;
+        try {
+          const fresh = await api.get(`/orders/${id}/`);
+          serverStatus = fresh.data?.status;
+          setOrder(fresh.data);
+        } catch (e) {}
+        if (serverStatus === status) return; // всё сохранилось
+        // Откатываем оптимистичное изменение
+        setOrder(prev => prev ? { ...prev, status: prevStatus } : prev);
+        throw err;
       }
     } catch (error: any) {
       const errMsg = error?.response?.data?.error || 'Не удалось изменить статус';
       Alert.alert('Ошибка', errMsg);
     } finally {
+      statusSavingRef.current = false;
       setUpdating(false);
     }
   };
@@ -429,6 +471,9 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   if (!order) return null;
 
   const s = order.status;
+  // Сотрудник добавлен помощником, а не назначен исполнителем
+  const isHelper = (order.helpers || []).some(h => h.id === user?.id) &&
+    order.master?.id !== user?.master_profile?.id;
   const canAct = !['completed', 'confirmed', 'cancelled'].includes(s);
 
   return (
@@ -451,6 +496,17 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         <View style={[styles.statusBadge, { backgroundColor: statusColors[order.status] }]}>
           <Text style={styles.statusText}>{statusLabels[order.status]}</Text>
         </View>
+      {order.master_info?.full_name ? (
+        <Text style={{ color: theme.textSecondary, fontSize: 13, marginBottom: 2 }}>
+          👨‍🔧 Исполнитель: {order.master_info.full_name}
+        </Text>
+      ) : null}
+      {isHelper && (
+        <Text style={[styles.desc, { backgroundColor: '#fff7e6', borderLeftWidth: 3, borderLeftColor: '#fa8c16', marginTop: 8 }]}>
+          👥 Вы назначены помощником по этой заявке
+          {order.master_info?.full_name ? ` · исполнитель: ${order.master_info.full_name}` : ''}
+        </Text>
+      )}
         {order.photo_report_required && <Text style={styles.requiredBadge}>📸 Фотоотчёт</Text>}
       </View>
 
@@ -1039,9 +1095,13 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       >
         <View style={styles.modalOverlay}>
           <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
-            <Text style={[styles.modalTitle, { color: theme.text }]}>📝 Комментарий обязателен</Text>
+            <Text style={[styles.modalTitle, { color: theme.text }]}>
+              {pendingStatus === 'paused' ? '⏸️ Причина паузы' : '📝 Комментарий обязателен'}
+            </Text>
             <Text style={[styles.modalSubtitle, { color: theme.textSecondary }]}>
-              Опишите выполненные работы для заявки #{order?.number}
+              {pendingStatus === 'paused'
+                ? `Укажите причину паузы по заявке #${order?.number}`
+                : `Опишите выполненные работы для заявки #${order?.number}`}
             </Text>
             <TextInput
               style={[styles.modalInput, {
@@ -1049,7 +1109,9 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
                 borderColor: theme.border,
                 color: theme.text,
               }]}
-              placeholder="Что было сделано, какие материалы использованы..."
+              placeholder={pendingStatus === 'paused'
+                ? 'Почему заявка приостановлена...'
+                : 'Что было сделано, какие материалы использованы...'}
               placeholderTextColor={theme.textTertiary}
               value={commentText}
               onChangeText={setCommentText}
@@ -1075,7 +1137,9 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
                 }}
                 disabled={!commentText.trim()}
               >
-                <Text style={styles.modalBtnTextWhite}>✅ Завершить</Text>
+                <Text style={styles.modalBtnTextWhite}>
+                  {pendingStatus === 'paused' ? '⏸️ На паузу' : '✅ Завершить'}
+                </Text>
               </TouchableOpacity>
             </View>
           </View>

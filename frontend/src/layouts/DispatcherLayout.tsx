@@ -12,6 +12,7 @@ import {
   BarChartOutlined,
   CheckCircleOutlined, FileExcelOutlined, DollarOutlined,
   FileTextOutlined, BankOutlined, ShopOutlined, BookOutlined,
+  MessageOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
@@ -83,6 +84,12 @@ const DispatcherLayout: React.FC<DispatcherLayoutProps> = ({ children }) => {
       icon: <BarChartOutlined />,
       label: 'Отчёты',
       perm: 'reports_view',
+    },
+    {
+      key: '/messages',
+      icon: <MessageOutlined />,
+      label: 'Сообщения',
+      perm: 'messages_view',
     },
     {
       key: '/estimates',

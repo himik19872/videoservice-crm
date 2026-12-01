@@ -106,6 +106,7 @@ function AppContent() {
           <Route path="/orders" element={<OrdersPage />} />
           <Route path="/orders/create" element={<OrdersCreatePage />} />
           <Route path="/orders/:id" element={<OrdersDetailPage />} />
+          <Route path="/orders/:id/edit" element={<OrdersEditPage />} />
           <Route path="/orders/confirm" element={<OrdersConfirmPage />} />
           <Route path="/legal-entities" element={<LegalEntitiesPage />} />
           <Route path="/clients" element={<ClientsPage />} />

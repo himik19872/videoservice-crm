@@ -7,6 +7,8 @@ import {
   FilterOutlined,
   SortAscendingOutlined,
   PrinterOutlined,
+  WarningOutlined,
+  UndoOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
@@ -30,7 +32,12 @@ const OrdersPage: React.FC = () => {
   const [masterFilter, setMasterFilter] = useState<number | undefined>();
   const [dateFrom, setDateFrom] = useState<string>('');
   const [dateTo, setDateTo] = useState<string>('');
-  const [activeTab, setActiveTab] = useState<string>('active');  // active | closed
+  const [activeTab, setActiveTab] = useState<string>('active');  // active | closed | problem
+  // Проблемные заявки
+  const [problemModalOpen, setProblemModalOpen] = useState(false);
+  const [problemOrder, setProblemOrder] = useState<Order | null>(null);
+  const [problemReason, setProblemReason] = useState('');
+  const [problemSaving, setProblemSaving] = useState(false);
   const [regions, setRegions] = useState<Region[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
   const [masters, setMasters] = useState<any[]>([]);
@@ -91,6 +98,42 @@ const OrdersPage: React.FC = () => {
 
   const handleViewOrder = (order: Order) => { navigate(`/orders/${order.id}`); };
 
+  const openProblemModal = (order: Order) => {
+    setProblemOrder(order);
+    setProblemReason('');
+    setProblemModalOpen(true);
+  };
+
+  const handleMarkProblem = async () => {
+    if (!problemOrder) return;
+    if (!problemReason.trim()) {
+      message.warning('Укажите причину проблемы');
+      return;
+    }
+    setProblemSaving(true);
+    try {
+      await api.post(`/orders/${problemOrder.id}/mark_problem/`, { reason: problemReason.trim() });
+      message.success('Заявка перенесена в проблемные');
+      setProblemModalOpen(false);
+      setProblemOrder(null);
+      fetchOrders();
+    } catch (error: any) {
+      message.error(error?.response?.data?.error || 'Ошибка');
+    } finally {
+      setProblemSaving(false);
+    }
+  };
+
+  const handleResolveProblem = async (order: Order) => {
+    try {
+      await api.post(`/orders/${order.id}/resolve_problem/`, {});
+      message.success('Заявка возвращена в работу');
+      fetchOrders();
+    } catch (error: any) {
+      message.error(error?.response?.data?.error || 'Ошибка');
+    }
+  };
+
   const getStatusLabel = (status: string) => {
     const labels: Record<string, string> = {
       new: 'Новая', assigned: 'Назначена', accepted: 'Принята',
@@ -128,8 +171,9 @@ const OrdersPage: React.FC = () => {
   };
 
   // Фильтрация + сортировка
-  const activeOrders = orders.filter(o => o.status !== 'confirmed' && o.status !== 'cancelled');
-  const closedOrders = orders.filter(o => o.status === 'confirmed' || o.status === 'cancelled');
+  const problemOrders = orders.filter(o => o.is_problem);
+  const activeOrders = orders.filter(o => !o.is_problem && o.status !== 'confirmed' && o.status !== 'cancelled');
+  const closedOrders = orders.filter(o => !o.is_problem && (o.status === 'confirmed' || o.status === 'cancelled'));
 
   const filterAndSort = (list: any[]) => list
     .filter((order) => {
@@ -176,8 +220,9 @@ const OrdersPage: React.FC = () => {
 
   const filteredActive = filterAndSort(activeOrders);
   const filteredClosed = filterAndSort(closedOrders);
+  const filteredProblem = filterAndSort(problemOrders);
 
-  const columns = [
+  const columns: any[] = [
     {
       title: 'Номер', dataIndex: 'number', key: 'number', width: 100, fixed: 'left' as const,
       sorter: true,
@@ -193,8 +238,21 @@ const OrdersPage: React.FC = () => {
       sorter: true,
     },
     {
-      title: 'Адрес', dataIndex: 'address', key: 'address', width: 160, ellipsis: true,
+      title: 'Адрес', dataIndex: 'address', key: 'address', width: 260,
       sorter: true,
+      render: (v: string) => (
+        <div style={{ whiteSpace: 'normal', wordBreak: 'break-word', lineHeight: 1.35 }}>
+          {v || '-'}
+        </div>
+      ),
+    },
+    {
+      title: 'Описание', dataIndex: 'description', key: 'description', width: 300,
+      render: (v: string) => (
+        <div style={{ whiteSpace: 'normal', wordBreak: 'break-word', lineHeight: 1.35 }}>
+          {v || '-'}
+        </div>
+      ),
     },
     {
       title: 'Тип', dataIndex: 'order_type', key: 'order_type', width: 100,
@@ -228,12 +286,47 @@ const OrdersPage: React.FC = () => {
       sorter: true, defaultSortOrder: 'descend' as const,
     },
     {
-      title: '', key: 'actions', width: 80, fixed: 'right' as const,
+      title: '', key: 'actions', width: 120, fixed: 'right' as const,
       render: (_: any, record: Order) => (
         <Space size={4}>
           <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => handleViewOrder(record)} />
           <Button type="link" size="small" icon={<EditOutlined />} onClick={() => navigate(`/orders/${record.id}/edit`)} />
+          {!record.is_problem && (
+            <Button
+              type="link"
+              size="small"
+              icon={<WarningOutlined />}
+              title="Пометить проблемной"
+              style={{ color: '#fa8c16' }}
+              onClick={() => openProblemModal(record)}
+            />
+          )}
         </Space>
+      ),
+    },
+  ];
+
+  const problemColumns: any[] = [
+    ...columns.filter((c: any) => c.key !== 'actions'),
+    {
+      title: 'Причина', dataIndex: 'problem_reason', key: 'problem_reason', width: 340,
+      render: (v: string, record: Order) => (
+        <div>
+          <div style={{ whiteSpace: 'normal', wordBreak: 'break-word', lineHeight: 1.35 }}>{v || '—'}</div>
+          {record.problem_by_name && (
+            <div style={{ fontSize: 11, color: '#999', marginTop: 2 }}>
+              {record.problem_by_name}{record.problem_at ? `, ${dayjs(record.problem_at).format('DD.MM.YYYY HH:mm')}` : ''}
+            </div>
+          )}
+        </div>
+      ),
+    },
+    {
+      title: '', key: 'problem_actions', width: 150, fixed: 'right' as const,
+      render: (_: any, record: Order) => (
+        <Button size="small" icon={<UndoOutlined />} onClick={() => handleResolveProblem(record)}>
+          В работу
+        </Button>
       ),
     },
   ];
@@ -311,7 +404,9 @@ const OrdersPage: React.FC = () => {
             <Input type="date" placeholder="Дата по" value={dateTo} onChange={(e) => setDateTo(e.target.value)} style={{ width: 150 }} />
           </>
         )}
-        <Tag style={{ marginLeft: 8 }}>Найдено: {activeTab === 'active' ? filteredActive.length : filteredClosed.length}</Tag>
+        <Tag style={{ marginLeft: 8 }}>
+          Найдено: {activeTab === 'active' ? filteredActive.length : activeTab === 'closed' ? filteredClosed.length : filteredProblem.length}
+        </Tag>
         <Button
           icon={<PrinterOutlined />}
           onClick={async () => {
@@ -342,7 +437,7 @@ const OrdersPage: React.FC = () => {
             dataSource={filteredActive}
             loading={loading}
             rowKey="id"
-            scroll={{ x: 1300 }}
+            scroll={{ x: 1900 }}
             size="middle"
             onChange={(_pagination, _filters, sorter: any) => {
               if (sorter.field) {
@@ -364,7 +459,29 @@ const OrdersPage: React.FC = () => {
             dataSource={filteredClosed}
             loading={loading}
             rowKey="id"
-            scroll={{ x: 1300 }}
+            scroll={{ x: 1900 }}
+            size="middle"
+            onChange={(_pagination, _filters, sorter: any) => {
+              if (sorter.field) {
+                setSortField(sorter.field);
+                setSortOrder(sorter.order || 'descend');
+              }
+            }}
+            pagination={{
+              pageSize: 15,
+              showSizeChanger: true,
+              pageSizeOptions: ['10', '15', '25', '50'],
+              showTotal: (total) => `Всего: ${total}`,
+            }}
+          />
+        </Tabs.TabPane>
+        <Tabs.TabPane tab={`⚠️ Проблемные (${problemOrders.length})`} key="problem">
+          <Table
+            columns={problemColumns}
+            dataSource={filteredProblem}
+            loading={loading}
+            rowKey="id"
+            scroll={{ x: 1900 }}
             size="middle"
             onChange={(_pagination, _filters, sorter: any) => {
               if (sorter.field) {
@@ -381,6 +498,28 @@ const OrdersPage: React.FC = () => {
           />
         </Tabs.TabPane>
       </Tabs>
+
+      <Modal
+        title="⚠️ Пометить заявку как проблемную"
+        open={problemModalOpen}
+        onOk={handleMarkProblem}
+        onCancel={() => { setProblemModalOpen(false); setProblemOrder(null); }}
+        okText="Перенести в проблемные"
+        cancelText="Отмена"
+        confirmLoading={problemSaving}
+        okButtonProps={{ danger: true }}
+      >
+        <p style={{ marginBottom: 8 }}>
+          Заявка <b>{problemOrder?.number}</b> — {problemOrder?.address}
+        </p>
+        <p>Укажите причину, чтобы другие сотрудники понимали, в чём проблема:</p>
+        <TextArea
+          rows={4}
+          value={problemReason}
+          onChange={(e) => setProblemReason(e.target.value)}
+          placeholder="Например: клиент недоступен, нужен доступ в подвал, спор по оплате..."
+        />
+      </Modal>
 
       <Modal
         title="Создать новую заявку"

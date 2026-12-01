@@ -23,6 +23,8 @@ const OrdersDetailPage: React.FC = () => {
   const [assignModalOpen, setAssignModalOpen] = useState(false);
   const [selectedMasterId, setSelectedMasterId] = useState<number | null>(null);
   const [selectedUserId, setSelectedUserId] = useState<number | null>(null);
+  const [helperModalOpen, setHelperModalOpen] = useState(false);
+  const [selectedHelperIds, setSelectedHelperIds] = useState<number[]>([]);
   const [scheduledAt, setScheduledAt] = useState<string | null>(null);
   const [availableFrom, setAvailableFrom] = useState<string>('09:00');
   const [availableTo, setAvailableTo] = useState<string>('18:00');
@@ -177,6 +179,26 @@ const OrdersDetailPage: React.FC = () => {
       message.success('Сотрудник назначен');
     } catch (error) {
       message.error('Ошибка назначения');
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  const openHelpersModal = () => {
+    setSelectedHelperIds((order?.helpers || []).map((h: any) => h.id));
+    setHelperModalOpen(true);
+  };
+
+  const handleSaveHelpers = async () => {
+    if (!order) return;
+    setUpdating(true);
+    try {
+      await api.post(`/orders/${order.id}/helpers/`, { helper_ids: selectedHelperIds });
+      await fetchOrder();
+      setHelperModalOpen(false);
+      message.success('Помощники обновлены');
+    } catch (error: any) {
+      message.error(error?.response?.data?.error || 'Ошибка сохранения помощников');
     } finally {
       setUpdating(false);
     }
@@ -614,6 +636,16 @@ const OrdersDetailPage: React.FC = () => {
               >
                 Уведомить
               </Button>
+            )}
+          </Space>
+        </Descriptions.Item>
+        <Descriptions.Item label="👥 Помощники">
+          <Space wrap>
+            {(order.helpers && order.helpers.length > 0)
+              ? order.helpers.map((h: any) => <Tag key={h.id} color="blue">{h.full_name}</Tag>)
+              : <span>—</span>}
+            {isStaff && (
+              <Button size="small" onClick={openHelpersModal}>Изменить</Button>
             )}
           </Space>
         </Descriptions.Item>
@@ -1416,6 +1448,40 @@ const OrdersDetailPage: React.FC = () => {
               ),
             },
           ]}
+          />
+        </Space>
+      </Modal>
+
+      {/* Модалка помощников */}
+      <Modal
+        title="👥 Помощники по заявке"
+        open={helperModalOpen}
+        onOk={handleSaveHelpers}
+        onCancel={() => setHelperModalOpen(false)}
+        confirmLoading={updating}
+        okText="Сохранить"
+        cancelText="Отмена"
+        width={480}
+      >
+        <Space direction="vertical" style={{ width: '100%' }}>
+          <Text type="secondary">
+            Помощники видят заявку в мобильном приложении, но исполнителем остаётся назначенный мастер.
+          </Text>
+          <Select
+            mode="multiple"
+            style={{ width: '100%' }}
+            placeholder="Выберите сотрудников"
+            value={selectedHelperIds}
+            onChange={setSelectedHelperIds}
+            showSearch
+            optionFilterProp="label"
+            allowClear
+            options={allUsers
+              .filter(u => u.user?.id && u.role)
+              .map(u => ({
+                value: u.user.id,
+                label: `${u.user.first_name} ${u.user.last_name} (${u.user.username}) — ${u.role}`,
+              }))}
           />
         </Space>
       </Modal>

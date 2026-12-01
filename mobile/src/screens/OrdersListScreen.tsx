@@ -1,13 +1,15 @@
-import React, { useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useMemo, useEffect } from 'react';
 import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
   RefreshControl, ActivityIndicator, TextInput,
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
+import Constants from 'expo-constants';
 import api from '../services/api';
 import { useTheme } from '../contexts/ThemeContext';
 import { useOffline, cacheOrders, getCachedOrders, getCacheTime } from '../contexts/OfflineContext';
 import { useAuth } from '../contexts/AuthContext';
+import { canViewAllOrders } from '../utils/access';
 import type { Order } from '../types';
 
 interface Props {
@@ -32,24 +34,57 @@ const OrdersListScreen: React.FC<Props> = ({ navigation, isMaster }) => {
   const { isOnline } = useOffline();
   const { user } = useAuth();
   const isStaff = user?.role === 'admin' || user?.role === 'dispatcher';
+  const myMasterId = user?.master_profile?.id;
+  // Заявка пришла потому, что сотрудник назначен помощником, а не исполнителем
+  const isHelperOf = (o: Order) =>
+    (o.helpers || []).some(h => h.id === user?.id) && o.master?.id !== myMasterId;
+  // Админ / диспетчер / руководство или сотрудник с правом «видеть все заявки»
+  const canFilterByMaster = canViewAllOrders(user);
+  const [masters, setMasters] = useState<any[]>([]);
+  const [mastersLoading, setMastersLoading] = useState(false);
+  const [mastersError, setMastersError] = useState(false);
+  const [masterFilter, setMasterFilter] = useState<number | null>(null);
+  const [masterModalOpen, setMasterModalOpen] = useState(false);
+  const [masterSearch, setMasterSearch] = useState('');
   const [orders, setOrders] = useState<Order[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('active');
 
+  // Список мастеров нужен только тем, кто видит все заявки
+  const loadMasters = useCallback(() => {
+    if (!canFilterByMaster) return;
+    setMastersLoading(true);
+    setMastersError(false);
+    api.get('/masters/?page_size=100')
+      .then(res => {
+        const list = res.data.results || res.data || [];
+        setMasters([...list].sort((a: any, b: any) =>
+          (a.full_name || '').localeCompare(b.full_name || '', 'ru')
+        ));
+      })
+      .catch(() => setMastersError(true))
+      .finally(() => setMastersLoading(false));
+  }, [canFilterByMaster]);
+
+  useEffect(() => { loadMasters(); }, [loadMasters]);
+
   useFocusEffect(
     useCallback(() => {
-      fetchOrders();
-    }, [])
+      fetchOrders(masterFilter);
+    }, [masterFilter])
   );
 
-  const fetchOrders = async () => {
+  const fetchOrders = async (masterId: number | null = masterFilter) => {
     setRefreshing(true);
     try {
-      const res = await api.get('/orders/?page_size=100');
-      setOrders(res.data.results || res.data);
-      // Кешируем заявки для офлайн-режима
-      await cacheOrders(res.data.results || res.data);
+      const params: any = { page_size: 100 };
+      if (masterId) params.master = masterId;
+      const res = await api.get('/orders/', { params });
+      const data = res.data.results || res.data;
+      setOrders(data);
+      // Кешируем только полный список (не отфильтрованный по мастеру)
+      if (!masterId) await cacheOrders(data);
     } catch (e) {
       console.error('Fetch orders error:', e);
       // При ошибке сети — загружаем из кеша
@@ -72,11 +107,20 @@ const OrdersListScreen: React.FC<Props> = ({ navigation, isMaster }) => {
         if (['completed', 'confirmed', 'cancelled'].includes(o.status)) return false;
         return true;
       })
+      .filter(o => !masterFilter || o.master?.id === masterFilter)
       .filter(o =>
         o.number?.toLowerCase().includes(search.toLowerCase()) ||
         o.client_info?.full_name?.toLowerCase().includes(search.toLowerCase())
       );
-  }, [orders, search, isStaff]);
+  }, [orders, search, isStaff, masterFilter]);
+
+  const selectedMaster = masters.find((m: any) => m.id === masterFilter);
+  const masterOptions = useMemo(() => {
+    const q = masterSearch.trim().toLowerCase();
+    return masters.filter((m: any) =>
+      !q || (m.full_name || '').toLowerCase().includes(q)
+    );
+  }, [masters, masterSearch]);
 
   const renderOrder = ({ item }: { item: Order }) => (
     <TouchableOpacity
@@ -90,6 +134,16 @@ const OrdersListScreen: React.FC<Props> = ({ navigation, isMaster }) => {
         </View>
       </View>
       <Text style={[styles.clientName, { color: theme.text }]}>{item.client_info?.full_name || '—'}</Text>
+      {canFilterByMaster && (
+        <Text style={[styles.masterLine, { color: theme.textTertiary }]}>
+          👨‍🔧 {item.master_info?.full_name || 'не назначен'}
+        </Text>
+      )}
+      {isHelperOf(item) && (
+        <Text style={[styles.helperBadge, { color: theme.primary, backgroundColor: theme.chipBg }]}>
+          👥 Вы помощник · исполнитель: {item.master_info?.full_name || '—'}
+        </Text>
+      )}
       <Text style={[styles.address, { color: theme.textSecondary }]}>{item.address}</Text>
       <View style={styles.cardFooter}>
         <Text style={[styles.type, { color: theme.textTertiary }]}>
@@ -140,6 +194,76 @@ const OrdersListScreen: React.FC<Props> = ({ navigation, isMaster }) => {
         </TouchableOpacity>
       </View>
 
+      {canFilterByMaster && (
+        <View style={styles.masterFilterWrap}>
+          <TouchableOpacity
+            style={[
+              styles.masterFilterBtn,
+              { backgroundColor: theme.chipBg, borderColor: masterFilter ? theme.primary : theme.border },
+            ]}
+            onPress={() => setMasterModalOpen(v => !v)}
+          >
+            <Text style={[styles.masterFilterText, { color: masterFilter ? theme.primary : theme.textSecondary }]}>
+              👨‍🔧 {selectedMaster ? selectedMaster.full_name : `Все мастера${masters.length ? ` (${masters.length})` : ''}`} {masterModalOpen ? '▴' : '▾'}
+            </Text>
+          </TouchableOpacity>
+
+          {masterModalOpen && (
+            <View style={[styles.masterDropdown, { backgroundColor: theme.card, borderColor: theme.border }]}>
+              <TextInput
+                style={[styles.masterSearch, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+                placeholder="Поиск мастера..."
+                placeholderTextColor={theme.textTertiary}
+                value={masterSearch}
+                onChangeText={setMasterSearch}
+              />
+              {mastersLoading && (
+                <Text style={{ color: theme.textTertiary, padding: 8 }}>Загрузка мастеров...</Text>
+              )}
+              {!mastersLoading && mastersError && (
+                <TouchableOpacity onPress={loadMasters} style={{ padding: 10 }}>
+                  <Text style={{ color: theme.primary, fontWeight: '600' }}>
+                    Не удалось загрузить мастеров. Нажмите, чтобы повторить
+                  </Text>
+                </TouchableOpacity>
+              )}
+              {!mastersLoading && !mastersError && masters.length === 0 && (
+                <Text style={{ color: theme.textTertiary, padding: 8 }}>Список мастеров пуст</Text>
+              )}
+              <FlatList
+                style={{ maxHeight: 300 }}
+                keyboardShouldPersistTaps="handled"
+                data={[{ id: 0, full_name: 'Все мастера' }, ...masterOptions]}
+                keyExtractor={(m: any) => String(m.id)}
+                renderItem={({ item }: any) => {
+                  const active = item.id === (masterFilter || 0);
+                  return (
+                    <TouchableOpacity
+                      style={[styles.masterOption, { borderBottomColor: theme.border }]}
+                      onPress={() => {
+                        setMasterFilter(item.id ? item.id : null);
+                        setMasterModalOpen(false);
+                        setMasterSearch('');
+                      }}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: active ? theme.primary : theme.text, fontWeight: active ? '700' : '400', fontSize: 14 }}>
+                          {item.id ? item.full_name : 'Все мастера'}
+                        </Text>
+                        {item.region?.name ? (
+                          <Text style={{ color: theme.textTertiary, fontSize: 11 }}>{item.region.name}</Text>
+                        ) : null}
+                      </View>
+                      {active && <Text style={{ color: theme.primary, fontWeight: '700' }}>✓</Text>}
+                    </TouchableOpacity>
+                  );
+                }}
+              />
+            </View>
+          )}
+        </View>
+      )}
+
       {/* Быстрая навигация */}
       <View style={styles.navRow}>
         <TouchableOpacity
@@ -160,6 +284,9 @@ const OrdersListScreen: React.FC<Props> = ({ navigation, isMaster }) => {
         >
           <Text style={[styles.navChipText, { color: theme.textSecondary }]}>💬 Чат</Text>
         </TouchableOpacity>
+        <Text style={{ marginLeft: 'auto', alignSelf: 'center', fontSize: 10, color: theme.textTertiary }}>
+          v{Constants.expoConfig?.version || ''}
+        </Text>
       </View>
 
       <FlatList
@@ -184,6 +311,14 @@ const styles = StyleSheet.create({
   statusBadge: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10 },
   statusText: { color: '#fff', fontSize: 11, fontWeight: '600' },
   clientName: { fontSize: 15, marginBottom: 2 },
+  helperBadge: { fontSize: 11, fontWeight: '600', paddingHorizontal: 6, paddingVertical: 3, borderRadius: 6, alignSelf: 'flex-start', marginBottom: 4 },
+  masterLine: { fontSize: 12, marginBottom: 4 },
+  masterFilterWrap: { marginBottom: 10 },
+  masterFilterBtn: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, alignSelf: 'flex-start' },
+  masterFilterText: { fontSize: 13, fontWeight: '600' },
+  masterDropdown: { borderWidth: 1, borderRadius: 10, marginTop: 6, padding: 8, elevation: 4, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.15, shadowRadius: 6 },
+  masterSearch: { borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, marginBottom: 6, borderWidth: 1 },
+  masterOption: { paddingVertical: 8, paddingHorizontal: 4, borderBottomWidth: 1, flexDirection: 'row', alignItems: 'center' },
   address: { fontSize: 13, marginBottom: 6 },
   cardFooter: { flexDirection: 'row', justifyContent: 'space-between' },
   type: { fontSize: 12 },
