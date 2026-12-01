@@ -467,6 +467,7 @@ const OrdersPage: React.FC = () => {
             dataSource={filteredActive}
             loading={loading}
             rowKey="id"
+            rowClassName={(r: any) => (r.sla_state === 'overdue' ? 'row-overdue' : '')}
             scroll={{ x: 2050 }}
             size="middle"
             onChange={(_pagination, _filters, sorter: any) => {
@@ -489,6 +490,7 @@ const OrdersPage: React.FC = () => {
             dataSource={filteredClosed}
             loading={loading}
             rowKey="id"
+            rowClassName={(r: any) => (r.sla_state === 'overdue' ? 'row-overdue' : '')}
             scroll={{ x: 2050 }}
             size="middle"
             onChange={(_pagination, _filters, sorter: any) => {
@@ -511,6 +513,7 @@ const OrdersPage: React.FC = () => {
             dataSource={filteredProblem}
             loading={loading}
             rowKey="id"
+            rowClassName={(r: any) => (r.sla_state === 'overdue' ? 'row-overdue' : '')}
             scroll={{ x: 2050 }}
             size="middle"
             onChange={(_pagination, _filters, sorter: any) => {

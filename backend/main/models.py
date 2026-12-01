@@ -680,6 +680,8 @@ class Order(models.Model):
         verbose_name=_('Причина просрочки'))
     sla_reminder_sent_at = models.DateTimeField(null=True, blank=True,
         verbose_name=_('Напоминание о сроке отправлено'))
+    sla_escalated_at = models.DateTimeField(null=True, blank=True,
+        verbose_name=_('Эскалация отправлена'))
 
     class Meta:
         verbose_name = _('Заявка')

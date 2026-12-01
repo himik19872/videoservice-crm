@@ -174,6 +174,11 @@ const StatisticsScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
                   Выполнено {m.completed} · В работе {m.in_work}
                   {m.as_helper ? ` · Помощником ${m.as_helper}` : ''}
                 </Text>
+                {m.overdue_now > 0 && (
+                  <Text style={{ color: '#cf1322', fontSize: 12, marginTop: 2, fontWeight: '600' }}>
+                    🔴 Просрочено сейчас: {m.overdue_now}
+                  </Text>
+                )}
               </View>
               <View style={{ alignItems: 'flex-end' }}>
                 <Text style={{

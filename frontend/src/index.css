@@ -11,3 +11,16 @@ code {
   font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New',
     monospace;
 }
+
+/* Просроченные по регламенту заявки */
+.row-overdue > td,
+.row-overdue > td.ant-table-cell {
+  background-color: #fff1f0 !important;
+}
+.row-overdue:hover > td,
+.row-overdue > td.ant-table-cell-row-hover {
+  background-color: #ffe2e0 !important;
+}
+.row-overdue > td:first-child {
+  box-shadow: inset 3px 0 0 #f5222d;
+}

@@ -2346,6 +2346,125 @@ class ReportViewSet(viewsets.ModelViewSet):
 
         return Response(ReportSerializer(report).data)
 
+    @action(detail=False, methods=['post'])
+    def generate_weekly(self, request):
+        """
+        Недельный отчёт по регламенту: сводка + просрочки по мастерам.
+        По умолчанию — последние 7 дней (включая сегодня).
+        """
+        from . import sla as sla_module
+        from datetime import date as _date, timedelta as _timedelta
+
+        today = timezone.localdate()
+        period_end_str = request.data.get('period_end') or today.isoformat()
+        try:
+            period_end = _date.fromisoformat(str(period_end_str))
+        except ValueError:
+            period_end = today
+        period_start_str = request.data.get('period_start')
+        try:
+            period_start = _date.fromisoformat(str(period_start_str)) if period_start_str \
+                else period_end - _timedelta(days=6)
+        except ValueError:
+            period_start = period_end - _timedelta(days=6)
+
+        now = timezone.now()
+        cfg = sla_module.get_config()
+
+        created_qs = Order.objects.filter(created_at__date__range=(period_start, period_end))
+        done_qs = Order.objects.filter(
+            status__in=sla_module.DONE_STATUSES,
+            completed_at__date__range=(period_start, period_end),
+        ).select_related('master')
+        active_overdue = Order.objects.filter(
+            status__in=sla_module.ACTIVE_STATUSES, sla_due_at__lt=now
+        ).select_related('master')
+
+        orders_done = list(done_qs)
+        overdue_list = list(active_overdue)
+
+        master_rows = {}
+        for master in Master.objects.select_related('user').all():
+            master_rows[master.id] = {
+                'master_id': master.id,
+                'master_name': str(master),
+                'assigned': 0,
+                'completed': 0,
+                'late': 0,
+                'overdue_now': 0,
+                '_late_hours': [],
+                '_reasons': [],
+            }
+
+        for order in created_qs.values('master_id'):
+            row = master_rows.get(order['master_id'])
+            if row:
+                row['assigned'] += 1
+
+        for order in orders_done:
+            row = master_rows.get(order.master_id)
+            if not row:
+                continue
+            row['completed'] += 1
+            if order.sla_due_at and order.completed_at and order.completed_at > order.sla_due_at:
+                row['late'] += 1
+                row['_late_hours'].append(
+                    sla_module.working_hours_between(order.sla_due_at, order.completed_at, cfg)
+                )
+                if (order.late_reason or '').strip():
+                    row['_reasons'].append(order.late_reason.strip())
+
+        for order in overdue_list:
+            row = master_rows.get(order.master_id)
+            if row:
+                row['overdue_now'] += 1
+
+        master_stats = []
+        for row in master_rows.values():
+            hours = row.pop('_late_hours')
+            reasons = row.pop('_reasons')
+            row['avg_hours_late'] = round(sum(hours) / len(hours), 1) if hours else None
+            row['late_percent'] = round(row['late'] / row['completed'] * 100, 1) if row['completed'] else None
+            row['reasons'] = reasons[:5]
+            if row['assigned'] or row['completed'] or row['overdue_now']:
+                master_stats.append(row)
+        master_stats.sort(key=lambda r: (-r['overdue_now'], -r['late'], -r['assigned']))
+
+        total_completed = len(orders_done)
+        total_late = sum(r['late'] for r in master_stats)
+
+        report_data = {
+            'period_start': period_start.isoformat(),
+            'period_end': period_end.isoformat(),
+            'work_schedule': {
+                'start': cfg['start'].strftime('%H:%M'),
+                'end': cfg['end'].strftime('%H:%M'),
+                'sla_hours': cfg['sla_hours'],
+            },
+            'summary': {
+                'created': created_qs.count(),
+                'completed': total_completed,
+                'late': total_late,
+                'late_percent': round(total_late / total_completed * 100, 1) if total_completed else None,
+                'overdue_now': len(overdue_list),
+                'escalated': sum(1 for o in overdue_list
+                                 if o.sla_due_at and now - o.sla_due_at >= _timedelta(hours=24)),
+            },
+            'master_stats': master_stats,
+            'worst_masters': master_stats[:5],
+        }
+
+        report = Report.objects.create(
+            title=f'Недельный отчёт по срокам ({period_start} - {period_end})',
+            report_type='weekly',
+            period_start=period_start,
+            period_end=period_end,
+            data=report_data,
+            created_by=request.user,
+        )
+
+        return Response(ReportSerializer(report).data)
+
     @action(detail=False, methods=['get'])
     def dashboard(self, request):
         """
@@ -2457,6 +2576,7 @@ class ReportViewSet(viewsets.ModelViewSet):
                 'late': 0,
                 'as_helper': 0,
                 'in_work': 0,
+                'overdue_now': 0,
                 '_accept_hours': [],
                 '_work_hours': [],
             }
@@ -2609,6 +2729,9 @@ class ReportViewSet(viewsets.ModelViewSet):
                     bucket['overdue'] += 1
             if state == 'overdue':
                 overdue_now += 1
+                master_row = masters_map.get(order.master_id)
+                if master_row:
+                    master_row['overdue_now'] += 1
                 if len(overdue_orders) < 20:
                     overdue_orders.append({
                         'id': order.id,
@@ -2676,6 +2799,9 @@ class ReportViewSet(viewsets.ModelViewSet):
             'avg_accept_hours': round(sum(accept_all) / len(accept_all), 1) if accept_all else None,
             'avg_completion_hours': round(sum(work_all) / len(work_all), 1) if work_all else None,
             'late_without_reason': sum(1 for r in late_reasons if r['reason'].startswith('—')),
+            'escalated_now': sum(
+                1 for o in active_qs.filter(sla_due_at__lt=now - timedelta(hours=24))
+            ),
         }
 
         return Response({

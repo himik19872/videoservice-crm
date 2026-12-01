@@ -10,11 +10,11 @@
 
 from django.core.management.base import BaseCommand
 
-from main.sla_notifications import send_sla_reminders
+from main.sla_notifications import send_escalations, send_sla_reminders
 
 
 class Command(BaseCommand):
-    help = 'Отправляет push-напоминания о истекающих регламентных сроках заявок'
+    help = 'Напоминания о сроках заявок и эскалация просрочек'
 
     def add_arguments(self, parser):
         parser.add_argument('--window', type=int, default=60,
@@ -25,4 +25,8 @@ class Command(BaseCommand):
         self.stdout.write(
             f"Проверено заявок: {stats['checked']}, напоминаний: {stats['sent']}, "
             f"получателей: {stats['recipients']}"
+        )
+        esc = send_escalations()
+        self.stdout.write(
+            f"Эскалаций: {esc['escalated']} (получателей: {esc['recipients']})"
         )

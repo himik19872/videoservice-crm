@@ -122,9 +122,17 @@ const OrdersListScreen: React.FC<Props> = ({ navigation, isMaster }) => {
     );
   }, [masters, masterSearch]);
 
-  const renderOrder = ({ item }: { item: Order }) => (
+  const renderOrder = ({ item }: { item: Order }) => {
+    const isOverdue = item.sla_state === 'overdue';
+    const isWarning = item.sla_state === 'warning';
+    return (
     <TouchableOpacity
-      style={[styles.card, { backgroundColor: theme.card }]}
+      style={[
+        styles.card,
+        { backgroundColor: theme.card },
+        isOverdue && { borderWidth: 2, borderColor: '#f5222d', backgroundColor: '#fff1f0' },
+        isWarning && { borderWidth: 1, borderColor: '#faad14' },
+      ]}
       onPress={() => navigation.navigate('OrderDetail', { id: item.id })}
     >
       <View style={styles.cardHeader}>
@@ -133,6 +141,16 @@ const OrdersListScreen: React.FC<Props> = ({ navigation, isMaster }) => {
           <Text style={styles.statusText}>{statusLabels[item.status] || item.status}</Text>
         </View>
       </View>
+      {isOverdue && (
+        <Text style={styles.overdueBadge}>
+          🔴 ПРОСРОЧЕНА · {Math.abs(item.sla_left_hours || 0)} раб. ч
+        </Text>
+      )}
+      {isWarning && (
+        <Text style={styles.warningBadge}>
+          🟠 Мало времени · осталось {item.sla_left_hours ?? 0} раб. ч
+        </Text>
+      )}
       <Text style={[styles.clientName, { color: theme.text }]}>{item.client_info?.full_name || '—'}</Text>
       {canFilterByMaster && (
         <Text style={[styles.masterLine, { color: theme.textTertiary }]}>
@@ -159,7 +177,8 @@ const OrdersListScreen: React.FC<Props> = ({ navigation, isMaster }) => {
         </Text>
       )}
     </TouchableOpacity>
-  );
+    );
+  };
 
   return (
     <View style={[styles.container, { backgroundColor: theme.background }]}>
@@ -306,6 +325,8 @@ const styles = StyleSheet.create({
   offlineBannerText: { color: '#fff', fontSize: 12, textAlign: 'center', fontWeight: '600' },
   search: { borderRadius: 8, padding: 12, fontSize: 14, marginBottom: 12, borderWidth: 1 },
   card: { borderRadius: 10, padding: 14, marginBottom: 10, elevation: 2, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.1, shadowRadius: 4 },
+  overdueBadge: { color: '#a8071a', backgroundColor: '#ffccc7', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3, fontSize: 12, fontWeight: '700', alignSelf: 'flex-start', marginBottom: 6 },
+  warningBadge: { color: '#ad6800', backgroundColor: '#fff1b8', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3, fontSize: 11, fontWeight: '600', alignSelf: 'flex-start', marginBottom: 6 },
   cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
   orderNumber: { fontSize: 14, fontWeight: '700' },
   statusBadge: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10 },

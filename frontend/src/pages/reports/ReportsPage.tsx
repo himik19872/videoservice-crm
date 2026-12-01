@@ -31,6 +31,9 @@ const ReportsPage: React.FC = () => {
   const [statData, setStatData] = useState<any>(null);
   const [statLoading, setStatLoading] = useState(false);
   const [statRange, setStatRange] = useState<any>([dayjs().startOf('month'), dayjs()]);
+  // Просмотр отчёта
+  const [viewReport, setViewReport] = useState<Report | null>(null);
+  const [generatingWeekly, setGeneratingWeekly] = useState(false);
 
   useEffect(() => {
     fetchReports();
@@ -139,6 +142,22 @@ const ReportsPage: React.FC = () => {
     }
   };
 
+  const handleGenerateWeekly = async () => {
+    setGeneratingWeekly(true);
+    try {
+      const res = await api.post('/reports/generate_weekly/', {
+        period_end: dayjs().format('YYYY-MM-DD'),
+      });
+      setReports([res.data, ...reports]);
+      setViewReport(res.data);
+      message.success('Недельный отчёт по срокам сформирован');
+    } catch (error) {
+      message.error('Ошибка генерации отчёта');
+    } finally {
+      setGeneratingWeekly(false);
+    }
+  };
+
   const getStatusColor = (status: string) => {
     const colors: Record<string, string> = {
       draft: 'blue',
@@ -242,6 +261,13 @@ const ReportsPage: React.FC = () => {
             >
               Отчёт по мастерам
             </Button>
+            <Button
+              icon={<BarChartOutlined />}
+              onClick={handleGenerateWeekly}
+              loading={generatingWeekly}
+            >
+              📅 Недельный отчёт по срокам
+            </Button>
           </Space>
         </Col>
       </Row>
@@ -293,7 +319,7 @@ const ReportsPage: React.FC = () => {
                     <Col span={4}><Card><Statistic title="Создано" value={statData.summary?.created ?? 0} /></Card></Col>
                     <Col span={4}><Card><Statistic title="Выполнено" value={statData.summary?.done ?? 0} valueStyle={{ color: '#3f8600' }} /></Card></Col>
                     <Col span={4}><Card><Statistic title="В работе" value={statData.summary?.in_work ?? 0} valueStyle={{ color: '#faad14' }} /></Card></Col>
-                    <Col span={4}><Card><Statistic title="Просрочено сейчас" value={statData.summary?.overdue_now ?? 0} valueStyle={{ color: '#cf1322' }} /></Card></Col>
+                    <Col span={4}><Card><Statistic title="Просрочено сейчас" value={statData.summary?.overdue_now ?? 0} valueStyle={{ color: '#cf1322' }} suffix={<span style={{ fontSize: 11, color: '#cf1322' }}> · &gt;24ч: {statData.summary?.escalated_now ?? 0}</span>} /></Card></Col>
                     <Col span={4}>
                       <Card>
                         <Statistic
@@ -363,6 +389,10 @@ const ReportsPage: React.FC = () => {
                       { title: 'Отменено', dataIndex: 'cancelled', key: 'cancelled' },
                       { title: 'В работе', dataIndex: 'in_work', key: 'in_work' },
                       { title: 'Просрочено', dataIndex: 'late', key: 'late', render: (v: number) => v ? <Tag color="red">{v}</Tag> : '0' },
+                      {
+                        title: 'Просрочено сейчас', dataIndex: 'overdue_now', key: 'overdue_now',
+                        render: (v: number) => v ? <Tag color="red">{v}</Tag> : '0',
+                      },
                       { title: 'В срок, %', dataIndex: 'on_time_percent', key: 'ontime', render: (v: any) => v == null ? '—' : `${v}%` },
                     ]}
                   />
@@ -555,6 +585,10 @@ const ReportsPage: React.FC = () => {
                   rowKey="id"
                   loading={loading}
                   pagination={{ pageSize: 10 }}
+                  onRow={(r) => ({
+                    onClick: () => setViewReport(r),
+                    style: { cursor: 'pointer' },
+                  })}
                   locale={{ emptyText: 'Отчётов пока нет. Нажмите кнопку выше, чтобы сгенерировать.' }}
                 />
               </Card>
@@ -653,6 +687,70 @@ const ReportsPage: React.FC = () => {
           ),
         },
       ]} />
+
+      <Modal
+        open={!!viewReport}
+        onCancel={() => setViewReport(null)}
+        footer={null}
+        width={980}
+        title={viewReport ? `${viewReport.title} · ${dayjs(viewReport.period_start).format('DD.MM')}–${dayjs(viewReport.period_end).format('DD.MM')}` : ''}
+      >
+        {viewReport ? (() => {
+          const d: any = viewReport.data || {};
+          if (Array.isArray(d.master_stats)) {
+            const s = d.summary || {};
+            return (
+              <>
+                <Row gutter={12} style={{ marginBottom: 12 }}>
+                  <Col span={4}><Card size="small"><Statistic title="Создано" value={s.created ?? '—'} /></Card></Col>
+                  <Col span={4}><Card size="small"><Statistic title="Выполнено" value={s.completed ?? '—'} /></Card></Col>
+                  <Col span={4}><Card size="small"><Statistic title="С опозданием" value={s.late ?? '—'} valueStyle={{ color: '#fa541c' }} /></Card></Col>
+                  <Col span={4}><Card size="small"><Statistic title="% опозданий" value={s.late_percent ?? '—'} suffix={s.late_percent != null ? '%' : ''} /></Card></Col>
+                  <Col span={4}><Card size="small"><Statistic title="Просрочено сейчас" value={s.overdue_now ?? '—'} valueStyle={{ color: '#cf1322' }} /></Card></Col>
+                  <Col span={4}><Card size="small"><Statistic title="Более суток" value={s.escalated ?? '—'} valueStyle={{ color: '#cf1322' }} /></Card></Col>
+                </Row>
+                <Table
+                  dataSource={d.master_stats}
+                  rowKey="master_id"
+                  size="small"
+                  pagination={{ pageSize: 15, size: 'small' }}
+                  locale={{ emptyText: 'За период данных нет' }}
+                  columns={[
+                    { title: 'Мастер', dataIndex: 'master_name', key: 'name', width: 200 },
+                    { title: 'Назначено', dataIndex: 'assigned', key: 'a', width: 100 },
+                    { title: 'Выполнено', dataIndex: 'completed', key: 'c', width: 100 },
+                    {
+                      title: 'С опозданием', dataIndex: 'late', key: 'l', width: 120,
+                      render: (v: number) => v ? <Tag color="volcano">{v}</Tag> : '0',
+                    },
+                    {
+                      title: '% опозданий', dataIndex: 'late_percent', key: 'lp', width: 110,
+                      render: (v: any) => v == null ? '—' : (
+                        <Tag color={v >= 30 ? 'red' : v >= 10 ? 'orange' : 'green'}>{v}%</Tag>
+                      ),
+                    },
+                    {
+                      title: 'Ср. опоздание, раб. ч', dataIndex: 'avg_hours_late', key: 'hl', width: 160,
+                      render: (v: any) => v ?? '—',
+                    },
+                    {
+                      title: 'Просрочено сейчас', dataIndex: 'overdue_now', key: 'o', width: 160,
+                      render: (v: number) => v ? <Tag color="red">{v}</Tag> : '0',
+                    },
+                    {
+                      title: 'Причины (последние)', dataIndex: 'reasons', key: 'r',
+                      render: (v: string[]) => (v && v.length)
+                        ? <span style={{ fontSize: 12 }}>{v.join('; ')}</span>
+                        : <span style={{ color: '#bfbfbf' }}>—</span>,
+                    },
+                  ]}
+                />
+              </>
+            );
+          }
+          return <pre style={{ fontSize: 12, maxHeight: 500, overflow: 'auto' }}>{JSON.stringify(d, null, 2)}</pre>;
+        })() : null}
+      </Modal>
     </div>
   );
 };
