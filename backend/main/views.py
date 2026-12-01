@@ -6748,7 +6748,7 @@ class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['action', 'model_name', 'user']
     search_fields = ['object_repr', 'model_name', 'user__username', 'user__first_name',
-                     'user__last_name', 'details__action_label']
+                     'user__last_name', 'object_id']
     ordering_fields = ['created_at', 'action', 'model_name']
     ordering = ['-created_at']
 
