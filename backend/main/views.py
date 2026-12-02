@@ -439,20 +439,15 @@ class MasterViewSet(viewsets.ModelViewSet):
         if not user.is_authenticated:
             return Master.objects.none()
 
-        # Администраторы и управленцы видят всех
-        try:
-            profile = user.profile
-            if profile.role in ('admin', 'dispatcher', 'supervisor', 'chief_engineer', 'tech_director', 'executive_director', 'general_director'):
-                return queryset
-        except UserProfile.DoesNotExist:
-            pass
-
-        # Мастер/монтажник видит только свои данные
-        try:
-            master = user.master_profile
-            return queryset.filter(id=master.id)
-        except Master.DoesNotExist:
-            return Master.objects.none()
+        # Исполнители (мастер/монтажник) видят только себя, остальные — всех
+        from .permissions import is_executor
+        if is_executor(user):
+            try:
+                master = user.master_profile
+                return queryset.filter(id=master.id)
+            except Master.DoesNotExist:
+                return Master.objects.none()
+        return queryset
 
     def create(self, request, *args, **kwargs):
         from django.contrib.auth.models import User
@@ -504,23 +499,13 @@ class MasterViewSet(viewsets.ModelViewSet):
         """Координаты всех мастеров (телефон + Traccar-маяк)"""
         masters = Master.objects.select_related('traccar_device', 'user').all()
         user = request.user
-        if not user.is_staff:
-            # Админы, диспетчеры и управленцы видят всех
+        # Координаты всех мастеров нужны диспетчерам, а исполнитель — только себя
+        from .permissions import is_executor
+        if is_executor(user):
             try:
-                profile = user.profile
-                if profile.role in ('admin', 'dispatcher', 'supervisor', 'chief_engineer', 'tech_director', 'executive_director', 'general_director'):
-                    pass  # видят всех
-                else:
-                    # Мастер видит только себя
-                    try:
-                        masters = masters.filter(id=user.master_profile.id)
-                    except Master.DoesNotExist:
-                        masters = Master.objects.none()
-            except UserProfile.DoesNotExist:
-                try:
-                    masters = masters.filter(id=user.master_profile.id)
-                except Master.DoesNotExist:
-                    masters = Master.objects.none()
+                masters = masters.filter(id=user.master_profile.id)
+            except Master.DoesNotExist:
+                masters = Master.objects.none()
 
         result = []
         for master in masters:
@@ -737,20 +722,12 @@ class ClientViewSet(viewsets.ModelViewSet):
         if apartment:
             queryset = queryset.filter(apartment=apartment)
 
-        # Если не администратор и не начальник, показываем только клиентов своего региона
-        if user.is_authenticated and not user.is_staff:
-            try:
-                profile = user.profile
-                if profile.role in ('admin', 'dispatcher', 'supervisor', 'chief_engineer', 'tech_director', 'executive_director', 'general_director'):
-                    return queryset
-            except UserProfile.DoesNotExist:
-                pass
-            try:
-                master = user.master_profile
-                if master.region:
-                    return queryset.filter(region=master.region)
-            except Master.DoesNotExist:
-                pass
+        # Ограничение по району — только для исполнителей (мастер/монтажник).
+        # Остальным сотрудникам клиенты видны в рамках выданного права clients_view.
+        from .permissions import region_scope
+        region = region_scope(user)
+        if region:
+            return queryset.filter(region=region)
 
         return queryset
 
@@ -979,14 +956,11 @@ class EquipmentViewSet(viewsets.ModelViewSet):
         queryset = Equipment.objects.all()
         user = self.request.user
 
-        # Если не администратор, показываем только оборудование клиентов своего региона
-        if user.is_authenticated and not user.is_staff:
-            try:
-                master = user.master_profile
-                if master.region:
-                    return queryset.filter(client__region=master.region)
-            except Master.DoesNotExist:
-                pass
+        # Ограничение по району — только для мастеров и монтажников
+        from .permissions import region_scope
+        region = region_scope(user)
+        if region:
+            return queryset.filter(client__region=region)
 
         return queryset
 
@@ -1098,14 +1072,9 @@ class OrderViewSet(viewsets.ModelViewSet):
 
         role = profile.role
 
-        # Явно выданное администратором право «видеть все заявки»
-        # (проверяем только персональные переопределения, не базовые права роли)
-        custom_perms = getattr(profile, 'permissions', None) or {}
-        if custom_perms.get('orders_view_all') in (True, 'true'):
-            return queryset
-
-        # Админ, диспетчер, главный инженер, начальник сервисной службы, техдиректор, исполнительный, гендиректор — видят все заявки
-        if role in ('admin', 'dispatcher', 'chief_engineer', 'supervisor', 'tech_director', 'executive_director', 'general_director'):
+        # Право «видеть все заявки» — базовое у роли или выданное персонально
+        from .permissions import effective_permissions
+        if 'orders_view_all' in effective_permissions(user):
             return queryset
 
         # Мастер, монтажник — только свои
@@ -2844,14 +2813,11 @@ class BuildingViewSet(viewsets.ModelViewSet):
         queryset = Building.objects.all()
         user = self.request.user
 
-        # Мастер видит дома своего региона
-        if user.is_authenticated and not user.is_staff:
-            try:
-                master = user.master_profile
-                if master.region:
-                    return queryset.filter(region=master.region)
-            except Master.DoesNotExist:
-                pass
+        # Дома своего района видят только мастера/монтажники
+        from .permissions import region_scope
+        region = region_scope(user)
+        if region:
+            return queryset.filter(region=region)
         return queryset
 
     @action(detail=True, methods=['post'])

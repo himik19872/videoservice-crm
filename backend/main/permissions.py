@@ -280,6 +280,38 @@ def effective_permissions(user) -> frozenset:
     return frozenset(expand_implied(perms))
 
 
+# Роли-исполнители: им показываем только данные своего района
+EXECUTOR_ROLES = ('master', 'installer')
+
+
+def is_executor(user) -> bool:
+    """Мастер/монтажник — сотрудник, работающий только по своему району."""
+    profile = getattr(user, 'profile', None)
+    return getattr(profile, 'role', '') in EXECUTOR_ROLES
+
+
+def region_scope(user):
+    """
+    Район, которым ограничена видимость данных.
+    None — сотрудник видит всё (право выдано или роль не исполнительская).
+
+    Раньше ограничение по району применялось ко всем, у кого есть карточка
+    мастера, — из-за этого инженер и другие сотрудники видели только «свои»
+    клиентов/дома, даже когда им выдали право просмотра.
+    """
+    if not user or not getattr(user, 'is_authenticated', False):
+        return None
+    if getattr(user, 'is_staff', False):
+        return None
+    if not is_executor(user):
+        return None
+    try:
+        master = user.master_profile
+    except Exception:
+        return None
+    return getattr(master, 'region', None)
+
+
 def required_permission(method: str, path: str):
     """Какое право нужно для запроса. None — ограничений нет."""
     for pattern in _COMPILED_OPEN:
