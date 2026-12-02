@@ -6,6 +6,7 @@
  */
 import React, { createContext, useContext, useEffect, useRef, ReactNode } from 'react';
 import { AppState, AppStateStatus, Platform } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as TaskManager from 'expo-task-manager';
 import * as BackgroundFetch from 'expo-background-fetch';
 import api from '../services/api';
@@ -14,21 +15,62 @@ import { showLocalNotification } from '../services/notificationsService';
 import { useAuth } from './AuthContext';
 
 const BG_TASK = 'videoservice.background.fetch';
+const BG_NOTIFIED_KEY = 'bg_notified_orders';
 
-// Регистрируем фоновую задачу
+/**
+ * Фоновая проверка новых заявок.
+ *
+ * Важно: уведомляем только о СВОИХ заявках (я исполнитель или помощник)
+ * и только о тех, о которых ещё не уведомляли — иначе мастеру приходят
+ * уведомления о чужих заявках и один и тот же список повторяется каждые 15 минут.
+ */
 TaskManager.defineTask(BG_TASK, async () => {
   try {
-    // Запрашиваем новые заявки для текущего пользователя
-    const res = await api.get('/orders/?status=assigned&limit=5');
+    const savedUserRaw = await AsyncStorage.getItem('saved_user');
+    if (!savedUserRaw) {
+      return BackgroundFetch.BackgroundFetchResult.NoData;
+    }
+    const me = JSON.parse(savedUserRaw);
+    const myMasterId = me?.master_profile?.id;
+    const myUserId = me?.id;
+
+    const res = await api.get('/orders/?status=assigned&page_size=50');
     const orders = res.data.results || res.data || [];
-    for (const o of orders) {
+
+    // Только мои заявки: я исполнитель или помощник
+    const mine = orders.filter((o: any) => {
+      const isMaster = myMasterId && o.master?.id === myMasterId;
+      const isHelper = (o.helpers || []).some((h: any) => h.id === myUserId);
+      return Boolean(isMaster || isHelper);
+    });
+
+    // Дедупликация: помним, о чём уже уведомляли (для каждого пользователя отдельно)
+    const notifiedKey = `${BG_NOTIFIED_KEY}_${myUserId}`;
+    let notified: number[] = [];
+    try {
+      notified = JSON.parse((await AsyncStorage.getItem(notifiedKey)) || '[]');
+    } catch {
+      notified = [];
+    }
+    const notifiedSet = new Set(notified);
+
+    let sentNew = 0;
+    for (const o of mine) {
+      if (notifiedSet.has(o.id)) continue;
       await showLocalNotification(
         '🔧 Новая заявка',
         `#${o.number} — ${o.order_type_display || o.order_type}, ${o.address}`,
         { order_id: o.id },
       );
+      notifiedSet.add(o.id);
+      sentNew += 1;
     }
-    return orders.length > 0
+
+    // Храним последние 200 id, чтобы файл не разрастался
+    const updated = Array.from(notifiedSet).slice(-200);
+    await AsyncStorage.setItem(notifiedKey, JSON.stringify(updated));
+
+    return sentNew > 0
       ? BackgroundFetch.BackgroundFetchResult.NewData
       : BackgroundFetch.BackgroundFetchResult.NoData;
   } catch (e: any) {

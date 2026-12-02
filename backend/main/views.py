@@ -1072,20 +1072,22 @@ class OrderViewSet(viewsets.ModelViewSet):
 
         role = profile.role
 
-        # Право «видеть все заявки» — базовое у роли или выданное персонально
-        from .permissions import effective_permissions
-        if 'orders_view_all' in effective_permissions(user):
-            return queryset
-
-        # Мастер, монтажник — только свои
-        if role in ('master', 'installer'):
+        # ИСПОЛНИТЕЛЬ (мастер/монтажник) видит только свои заявки.
+        # Проверяется до любых прав: иначе выданное когда-то право
+        # orders_view_all открывает мастеру чужие заявки.
+        from .permissions import effective_permissions, is_executor
+        if is_executor(user):
             try:
                 master = user.master_profile
                 return queryset.filter(Q(master=master) | Q(helpers=user)).distinct()
             except Master.DoesNotExist:
                 return Order.objects.none()
 
-        # Инженер — заявки где нужна помощь или он помощник/мастер
+        # Право «видеть все заявки» — базовое у роли или выданное персонально
+        if 'orders_view_all' in effective_permissions(user):
+            return queryset
+
+        # Инженер без права «все заявки» — заявки где нужна помощь, он мастер или помощник
         if role == 'engineer':
             return queryset.filter(
                 Q(status='need_help') | Q(master__user=user) | Q(helpers=user)

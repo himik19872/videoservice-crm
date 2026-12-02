@@ -228,13 +228,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const res = await api.post('/auth/login/', { username, password, client: 'mobile' });
     const { token, user: userData } = res.data;
     await AsyncStorage.setItem('token', token);
+    // Кешируем пользователя: по нему фоновая задача определяет «свои» заявки
+    await AsyncStorage.setItem('saved_user', JSON.stringify(userData));
     setUser(userData);
     // При входе тоже регистрируем токен (setup уже должен быть готов)
     await registerPushToken();
   };
 
   const logout = async () => {
-    await AsyncStorage.removeItem('token');
+    await AsyncStorage.multiRemove(['token', 'saved_user']);
     setUser(null);
   };
 

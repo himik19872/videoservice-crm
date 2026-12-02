@@ -46,13 +46,15 @@ ROLE_PERMISSIONS = {
         'companies_view', 'tariffs_view',
         'beward_view', 'estimates_view', 'estimates_work', 'messages_view', 'messages_send',
     }),
-    # Мастеру нужны склад/оплаты для работы в мобильном приложении
+    # Мастеру нужны склад/оплаты для работы в мобильном приложении.
+    # orders_view_all НЕ выдаём: мастер видит только свои заявки
+    # (доступ к разделу даёт правило read=None ниже, а не это право).
     'master': frozenset({
-        'orders_view_all', 'orders_edit', 'inventory_view', 'payments_view',
+        'orders_edit', 'inventory_view', 'payments_view',
         'messages_view', 'messages_send',
     }),
     'installer': frozenset({
-        'orders_view_all', 'orders_edit', 'inventory_view', 'payments_view',
+        'orders_edit', 'inventory_view', 'payments_view',
         'messages_view', 'messages_send',
     }),
     'engineer': frozenset({
@@ -139,7 +141,7 @@ OPEN_PATTERNS = (
 # read — GET/HEAD/OPTIONS, create — POST, update — PUT/PATCH, delete — DELETE
 # None — действие разрешено любому авторизованному (например, мастер принимает оплату)
 MODULE_RULES = [
-    (r'^/api/orders/', {'read': 'orders_view_all', 'create': 'orders_create',
+    (r'^/api/orders/', {'read': None, 'create': 'orders_create',
                         'update': 'orders_edit', 'delete': 'orders_delete'}),
     (r'^/api/clients/', {'read': 'clients_view', 'create': 'clients_create',
                          'update': 'clients_edit', 'delete': 'clients_delete'}),
