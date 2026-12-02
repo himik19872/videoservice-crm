@@ -276,6 +276,16 @@ const OrdersPage: React.FC = () => {
       sorter: true,
     },
     {
+      title: 'Помощники', dataIndex: 'helpers', key: 'helpers', width: 160,
+      render: (hs: any[]) => (hs && hs.length
+        ? hs.map((h: any) => (
+            <Tag key={h.id} color="blue" style={{ marginBottom: 2 }}>
+              👥 {h.full_name}
+            </Tag>
+          ))
+        : <span style={{ color: '#ccc' }}>—</span>),
+    },
+    {
       title: 'Срок', dataIndex: 'sla_state', key: 'sla', width: 130,
       render: (_: any, record: Order) => {
         const state = record.sla_state || 'none';
@@ -468,7 +478,7 @@ const OrdersPage: React.FC = () => {
             loading={loading}
             rowKey="id"
             rowClassName={(r: any) => (r.sla_state === 'overdue' ? 'row-overdue' : '')}
-            scroll={{ x: 2050 }}
+            scroll={{ x: 2210 }}
             size="middle"
             onChange={(_pagination, _filters, sorter: any) => {
               if (sorter.field) {
@@ -491,7 +501,7 @@ const OrdersPage: React.FC = () => {
             loading={loading}
             rowKey="id"
             rowClassName={(r: any) => (r.sla_state === 'overdue' ? 'row-overdue' : '')}
-            scroll={{ x: 2050 }}
+            scroll={{ x: 2210 }}
             size="middle"
             onChange={(_pagination, _filters, sorter: any) => {
               if (sorter.field) {
@@ -514,7 +524,7 @@ const OrdersPage: React.FC = () => {
             loading={loading}
             rowKey="id"
             rowClassName={(r: any) => (r.sla_state === 'overdue' ? 'row-overdue' : '')}
-            scroll={{ x: 2050 }}
+            scroll={{ x: 2210 }}
             size="middle"
             onChange={(_pagination, _filters, sorter: any) => {
               if (sorter.field) {

@@ -137,8 +137,15 @@ const OrdersListScreen: React.FC<Props> = ({ navigation, isMaster }) => {
     >
       <View style={styles.cardHeader}>
         <Text style={[styles.orderNumber, { color: theme.text }]}>{item.number}</Text>
-        <View style={[styles.statusBadge, { backgroundColor: statusColors[item.status] || '#d9d9d9' }]}>
-          <Text style={styles.statusText}>{statusLabels[item.status] || item.status}</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          {isHelperOf(item) && (
+            <View style={styles.helperChip}>
+              <Text style={styles.helperChipText}>👥 ПОМОЩНИК</Text>
+            </View>
+          )}
+          <View style={[styles.statusBadge, { backgroundColor: statusColors[item.status] || '#d9d9d9' }]}>
+            <Text style={styles.statusText}>{statusLabels[item.status] || item.status}</Text>
+          </View>
         </View>
       </View>
       {isOverdue && (
@@ -327,6 +334,8 @@ const styles = StyleSheet.create({
   card: { borderRadius: 10, padding: 14, marginBottom: 10, elevation: 2, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.1, shadowRadius: 4 },
   overdueBadge: { color: '#a8071a', backgroundColor: '#ffccc7', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3, fontSize: 12, fontWeight: '700', alignSelf: 'flex-start', marginBottom: 6 },
   warningBadge: { color: '#ad6800', backgroundColor: '#fff1b8', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3, fontSize: 11, fontWeight: '600', alignSelf: 'flex-start', marginBottom: 6 },
+  helperChip: { backgroundColor: '#e6f4ff', borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2, borderWidth: 1, borderColor: '#91caff' },
+  helperChipText: { color: '#0958d9', fontSize: 10, fontWeight: '700' },
   cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
   orderNumber: { fontSize: 14, fontWeight: '700' },
   statusBadge: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10 },

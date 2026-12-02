@@ -4,6 +4,7 @@ import { ArrowLeftOutlined, EditOutlined, PoweroffOutlined, PauseCircleOutlined,
 import { useNavigate, useParams } from 'react-router-dom';
 import api from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
+import { can } from '../../utils/access';
 import type { Order, Master } from '../../types';
 import MasterMap from '../../components/MasterMap';
 import dayjs from 'dayjs';
@@ -15,6 +16,9 @@ const OrdersDetailPage: React.FC = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
   const isStaff = user?.role === 'admin' || user?.role === 'dispatcher';
+  // Помощников может менять любой, кому выдано право редактировать/назначать заявки
+  const canManageHelpers = can(user, 'orders_edit') || can(user, 'orders_assign')
+    || can(user, 'orders_create') || isStaff;
   const [order, setOrder] = useState<Order | null>(null);
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
@@ -644,7 +648,7 @@ const OrdersDetailPage: React.FC = () => {
             {(order.helpers && order.helpers.length > 0)
               ? order.helpers.map((h: any) => <Tag key={h.id} color="blue">{h.full_name}</Tag>)
               : <span>—</span>}
-            {isStaff && (
+            {canManageHelpers && (
               <Button size="small" onClick={openHelpersModal}>Изменить</Button>
             )}
           </Space>

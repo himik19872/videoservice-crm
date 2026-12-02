@@ -543,6 +543,11 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         <View style={[styles.statusBadge, { backgroundColor: statusColors[order.status] }]}>
           <Text style={styles.statusText}>{statusLabels[order.status]}</Text>
         </View>
+        {isHelper && (
+          <View style={styles.helperHeaderChip}>
+            <Text style={styles.helperHeaderText}>👥 ПОМОЩНИК</Text>
+          </View>
+        )}
       {order.master_info?.full_name ? (
         <Text style={{ color: theme.textSecondary, fontSize: 13, marginBottom: 2 }}>
           👨‍🔧 Исполнитель: {order.master_info.full_name}
@@ -1346,6 +1351,8 @@ const styles = StyleSheet.create({
   navHint: { fontSize: 11, marginBottom: 4 },
   sameAddressBanner: { borderWidth: 1, borderRadius: 8, padding: 10, marginTop: 10, marginBottom: 2 },
   slaBlock: { borderWidth: 1, borderLeftWidth: 4, borderRadius: 8, padding: 10, marginTop: 10 },
+  helperHeaderChip: { backgroundColor: '#e6f4ff', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3, borderWidth: 1, borderColor: '#91caff' },
+  helperHeaderText: { color: '#0958d9', fontSize: 11, fontWeight: '700' },
   financeRow: { padding: 12, borderRadius: 8, marginBottom: 12, elevation: 1 },
   costLabel: { fontSize: 14, marginBottom: 2 },
   paymentType: { fontSize: 12, marginBottom: 2 },
