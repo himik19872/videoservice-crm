@@ -181,6 +181,31 @@ export const ROLE_NAMES: Record<string, string> = {
 
 export const roleName = (role?: string): string => (role ? ROLE_NAMES[role] || role : 'Сотрудник');
 
+/** Права, которые подразумевают просмотр раздела (нельзя управлять невидя) */
+export const IMPLIED_PERMISSIONS: Record<string, string> = {
+  buildings_manage: 'buildings_view',
+  companies_manage: 'companies_view',
+  equipment_manage: 'equipment_view',
+  inventory_manage: 'inventory_view',
+  tariffs_manage: 'tariffs_view',
+  payments_manage: 'payments_view',
+  salary_manage: 'salary_view',
+  estimates_manage: 'estimates_view',
+  estimates_approve: 'estimates_view',
+  estimates_invoice: 'estimates_view',
+  estimates_payment: 'estimates_view',
+  estimates_work: 'estimates_view',
+  beward_edit: 'beward_view',
+  masters_manage: 'masters_view',
+  clients_create: 'clients_view',
+  clients_edit: 'clients_view',
+  clients_delete: 'clients_view',
+  orders_create: 'orders_view_all',
+  orders_edit: 'orders_view_all',
+  orders_assign: 'orders_view_all',
+  orders_confirm: 'orders_view_all',
+};
+
 /** Эффективные права: базовые права роли + персональные переопределения */
 export const getEffectivePermissions = (
   role: string | undefined,
@@ -190,6 +215,13 @@ export const getEffectivePermissions = (
   Object.entries(customPermissions || {}).forEach(([key, val]) => {
     if (val === true || val === 'true') result.add(key);
     else if (val === false || val === 'false') result.delete(key);
+  });
+  // Добавляем права-следствия (например, inventory_manage → inventory_view)
+  Array.from(result).forEach(key => {
+    const implied = IMPLIED_PERMISSIONS[key];
+    if (implied && !Object.prototype.hasOwnProperty.call(customPermissions, implied)) {
+      result.add(implied);
+    }
   });
   return result;
 };

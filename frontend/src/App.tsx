@@ -149,136 +149,10 @@ function AppContent() {
     );
   }
 
-  // Admin + управленческие роли (расширенный доступ)
-  const isManagement = user?.role === 'admin' || user?.role === 'general_director' || user?.role === 'executive_director' || user?.role === 'tech_director' || user?.role === 'chief_engineer' || user?.role === 'supervisor';
-  const isFinance = user?.role === 'accountant' || user?.role === 'cashier';
-  const isOffice = user?.role === 'clerk' || user?.role === 'secretary';
-
-  // Инженер (отдельная роль с ограниченным доступом к заявкам и оборудованию)
-  if (user?.role === 'engineer') {
-    return (
-      <DispatcherLayout>
-        <Routes>
-          <Route path="/" element={<DashboardPage />} />
-          <Route path="/orders" element={<OrdersPage />} />
-          {/* create/confirm — до :id, иначе id="create" уходит в детальную страницу */}
-          <Route path="/orders/create" element={<OrdersCreatePage />} />
-          <Route path="/orders/confirm" element={<OrdersConfirmPage />} />
-          <Route path="/orders/:id" element={<OrdersDetailPage />} />
-          <Route path="/orders/:id/edit" element={<OrdersEditPage />} />
-          <Route path="/clients" element={<ClientsPage />} />
-          <Route path="/clients/create" element={<ClientsCreatePage />} />
-          <Route path="/clients/:id" element={<ClientsDetailPage />} />
-          <Route path="/equipment" element={<EquipmentPage />} />
-          <Route path="/equipment/:id" element={<EquipmentDetailPage />} />
-          <Route path="/masters" element={<MastersPage />} />
-          <Route path="/masters/:id" element={<MasterDetailPage />} />
-          <Route path="/regions" element={<RegionsPage />} />
-          <Route path="/buildings" element={<BuildingsPage />} />
-          <Route path="/buildings/:id" element={<BuildingDetailPage />} />
-          <Route path="/reports" element={<ReportsPage />} />
-          <Route path="/estimates" element={<EstimatesPage />} />
-          <Route path="/estimates/:id" element={<EstimateDetailPage />} />
-          <Route path="/estimate-services" element={<EstimateServicesPage />} />
-          <Route path="/tariffs" element={<TariffsPage />} />
-          <Route path="/legal-entities" element={<LegalEntitiesPage />} />
-          <Route path="/management-companies" element={<CompaniesPage />} />
-          <Route path="/management-companies/create" element={<CompanyCreatePage />} />
-          <Route path="/management-companies/:id" element={<CompanyDetailPage />} />
-          <Route path="/messages" element={<MessagesPage />} />
-          <Route path="/import" element={<ImportPage />} />
-          <Route path="/erc-payments" element={<ErcPaymentsPage />} />
-          <Route path="/storage-locations" element={<StorageLocationsPage />} />
-          <Route path="/storage-locations/:id" element={<StorageLocationDetailPage />} />
-          <Route path="/inventory" element={<InventoryPage />} />
-          <Route path="/beward-devices" element={<BewardDevicesPage />} />
-          <Route path="/guides" element={<GuidesPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </DispatcherLayout>
-    );
-  }
-
-  // Финансы: видят заявки (просмотр), оплаты, отчёты
-  if (isFinance) {
-    return (
-      <AdminLayout>
-        <Routes>
-          <Route path="/" element={<DashboardPage />} />
-          <Route path="/orders" element={<OrdersPage />} />
-          <Route path="/orders/:id" element={<OrdersDetailPage />} />
-          <Route path="/orders/:id/edit" element={<OrdersEditPage />} />
-          <Route path="/legal-entities" element={<LegalEntitiesPage />} />
-          <Route path="/clients" element={<ClientsPage />} />
-          <Route path="/clients/:id" element={<ClientsDetailPage />} />
-          <Route path="/reports" element={<ReportsPage />} />
-          <Route path="/finance" element={<FinancePage />} />
-          <Route path="/calendar" element={<CalendarPage />} />
-          <Route path="/messages" element={<MessagesPage />} />
-          <Route path="/audit-log" element={<AuditLogPage />} />
-          <Route path="/estimates" element={<EstimatesPage />} />
-          <Route path="/estimates/:id" element={<EstimateDetailPage />} />
-          <Route path="/estimate-services" element={<EstimateServicesPage />} />
-          {user?.role === 'accountant' && <Route path="/settings/admin" element={<AdminSettingsPage />} />}
-          <Route path="/beward-devices" element={<BewardDevicesPage />} />
-          <Route path="/guides" element={<GuidesPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </AdminLayout>
-    );
-  }
-
-  // Делопроизводитель, секретарь, начальник сервисной службы
-  if (isOffice) {
-    return (
-      <AdminLayout>
-        <Routes>
-          <Route path="/" element={<DashboardPage />} />
-          <Route path="/orders" element={<OrdersPage />} />
-          <Route path="/orders/create" element={<OrdersCreatePage />} />
-          <Route path="/orders/:id" element={<OrdersDetailPage />} />
-          <Route path="/orders/:id/edit" element={<OrdersEditPage />} />
-          <Route path="/orders/confirm" element={<OrdersConfirmPage />} />
-          <Route path="/legal-entities" element={<LegalEntitiesPage />} />
-          <Route path="/clients" element={<ClientsPage />} />
-          <Route path="/clients/create" element={<ClientsCreatePage />} />
-          <Route path="/clients/:id" element={<ClientsDetailPage />} />
-          <Route path="/equipment" element={<EquipmentPage />} />
-          <Route path="/equipment/:id" element={<EquipmentDetailPage />} />
-          <Route path="/masters" element={<MastersPage />} />
-          <Route path="/masters/:id" element={<MasterDetailPage />} />
-          <Route path="/buildings" element={<BuildingsPage />} />
-          <Route path="/buildings/:id" element={<BuildingDetailPage />} />
-          <Route path="/reports" element={<ReportsPage />} />
-          <Route path="/inventory" element={<InventoryPage />} />
-          <Route path="/suppliers" element={<SuppliersPage />} />
-          <Route path="/supply-invoices" element={<SupplyInvoicesPage />} />
-          <Route path="/issue-orders" element={<IssueOrdersPage />} />
-          <Route path="/purchase-requests" element={<PurchaseRequestsPage />} />
-          <Route path="/audit-log" element={<AuditLogPage />} />
-          <Route path="/estimates" element={<EstimatesPage />} />
-          <Route path="/estimates/:id" element={<EstimateDetailPage />} />
-          <Route path="/estimate-services" element={<EstimateServicesPage />} />
-          <Route path="/import" element={<ImportPage />} />
-          <Route path="/erc-payments" element={<ErcPaymentsPage />} />
-          <Route path="/storage-locations" element={<StorageLocationsPage />} />
-          <Route path="/storage-locations/:id" element={<StorageLocationDetailPage />} />
-          <Route path="/management-companies" element={<CompaniesPage />} />
-          <Route path="/management-companies/create" element={<CompanyCreatePage />} />
-          <Route path="/management-companies/:id" element={<CompanyDetailPage />} />
-          <Route path="/tariffs" element={<TariffsPage />} />
-          <Route path="/entrances" element={<EntrancesPage />} />
-          <Route path="/entrances/:id" element={<EntranceDetailPage />} />
-          <Route path="/beward-devices" element={<BewardDevicesPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </AdminLayout>
-    );
-  }
-
-  // Управленцы (admin, директора) — полный доступ
-  if (isManagement) {
-    return (
+  // Все остальные роли (директора, инженеры, начальник сервисной службы, финансы, офис)
+  // получают единый интерфейс: набор доступных разделов определяется
+  // выданными правами (см. MENU_PERMS в AdminLayout и ModulePermission на бэкенде).
+  return (
     <AdminLayout>
       <Routes>
         <Route path="/" element={<DashboardPage />} />
@@ -342,10 +216,6 @@ function AppContent() {
       </Routes>
     </AdminLayout>
   );
-  }
-
-  // Fallback для неизвестных ролей
-  return <LoginPage />;
 }
 
 function App() {

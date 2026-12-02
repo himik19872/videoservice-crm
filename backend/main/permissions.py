@@ -224,6 +224,43 @@ _COMPILED_RULES = [(re.compile(pattern), rules) for pattern, rules in MODULE_RUL
 _COMPILED_OPEN = [re.compile(pattern) for pattern in OPEN_PATTERNS]
 
 
+# Права, которые подразумевают право на просмотр своего раздела:
+# нельзя управлять тем, чего сотрудник не видит в интерфейсе.
+IMPLIED_PERMISSIONS = {
+    'buildings_manage': 'buildings_view',
+    'companies_manage': 'companies_view',
+    'equipment_manage': 'equipment_view',
+    'inventory_manage': 'inventory_view',
+    'tariffs_manage': 'tariffs_view',
+    'payments_manage': 'payments_view',
+    'salary_manage': 'salary_view',
+    'estimates_manage': 'estimates_view',
+    'estimates_approve': 'estimates_view',
+    'estimates_invoice': 'estimates_view',
+    'estimates_payment': 'estimates_view',
+    'estimates_work': 'estimates_view',
+    'beward_edit': 'beward_view',
+    'masters_manage': 'masters_view',
+    'clients_create': 'clients_view',
+    'clients_edit': 'clients_view',
+    'clients_delete': 'clients_view',
+    'orders_create': 'orders_view_all',
+    'orders_edit': 'orders_view_all',
+    'orders_assign': 'orders_view_all',
+    'orders_confirm': 'orders_view_all',
+}
+
+
+def expand_implied(perms):
+    """Добавляет права-следствия (например, inventory_manage → inventory_view)."""
+    result = set(perms)
+    for perm in list(result):
+        implied = IMPLIED_PERMISSIONS.get(perm)
+        if implied:
+            result.add(implied)
+    return result
+
+
 def effective_permissions(user) -> frozenset:
     """Базовые права роли + персональные переопределения сотрудника"""
     profile = getattr(user, 'profile', None)
@@ -240,7 +277,7 @@ def effective_permissions(user) -> frozenset:
         elif value is False or value == 'false':
             perms.discard(key)
 
-    return frozenset(perms)
+    return frozenset(expand_implied(perms))
 
 
 def required_permission(method: str, path: str):

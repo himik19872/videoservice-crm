@@ -11,7 +11,46 @@ import {
 } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { roleName } from '../utils/access';
+import { roleName, can } from '../utils/access';
+
+/**
+ * Какое право нужно для пункта меню.
+ * Если пункта нет в карте — он доступен всем (например, «Главная»).
+ */
+const MENU_PERMS: Record<string, string> = {
+  '/orders': 'orders_view_all',
+  '/orders/confirm': 'orders_confirm',
+  '/clients': 'clients_view',
+  '/legal-entities': 'clients_view',
+  '/equipment': 'equipment_view',
+  '/masters': 'masters_view',
+  '/dispatchers': 'users_manage',
+  '/regions': 'buildings_view',
+  '/buildings': 'buildings_view',
+  '/management-companies': 'companies_view',
+  '/entrances': 'buildings_view',
+  '/tariffs': 'tariffs_view',
+  '/beward-devices': 'beward_view',
+  '/inventory': 'inventory_view',
+  '/estimates': 'estimates_view',
+  '/estimate-services': 'estimates_view',
+  '/finance': 'payments_view',
+  '/calendar': 'orders_view_all',
+  '/messages': 'messages_view',
+  '/reports': 'reports_view',
+  '/audit-log': 'reports_view',
+  '/import': 'settings_system',
+  '/settings/system': 'settings_system',
+  '/settings/estimate-template': 'settings_system',
+  '/storage-locations': 'inventory_view',
+  '/settings/traccar': 'settings_traccar',
+  '/settings/telegram': 'settings_system',
+  '/settings/asterisk': 'settings_system',
+  '/settings/update': 'settings_system',
+  '/settings/stats': 'settings_system',
+  '/settings/migration': 'settings_system',
+  '/settings/admin': 'users_manage',
+};
 
 const { Header, Content, Sider } = Layout;
 const { Text } = Typography;
@@ -211,6 +250,18 @@ const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
     },
   ];
 
+  /** Меню с учётом выданных сотруднику прав (а не только роли) */
+  const allowedMenuItems = menuItems
+    .map((item: any) => (item.children
+      ? {
+          ...item,
+          children: item.children.filter((c: any) => !MENU_PERMS[c.key] || can(user, MENU_PERMS[c.key])),
+        }
+      : item))
+    .filter((item: any) => (item.children
+      ? item.children.length > 0
+      : !MENU_PERMS[item.key] || can(user, MENU_PERMS[item.key])));
+
   /** Заголовок страницы: ищем пункт меню, включая подменю */
   const currentTitle = (() => {
     const flat: any[] = [];
@@ -243,7 +294,7 @@ const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
           mode="inline"
           selectedKeys={[location.pathname]}
           defaultOpenKeys={settingsOpen ? ['settings'] : []}
-          items={menuItems}
+          items={allowedMenuItems}
           onClick={handleMenuClick}
           style={{ borderRight: 0 }}
         />
