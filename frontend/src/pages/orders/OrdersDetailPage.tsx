@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Card, Typography, Spin, Tag, Space, Descriptions, Button, Divider, message, Modal, Select, Row, Col, Tabs, Input, InputNumber, List, Avatar, Table, Checkbox, Popconfirm, DatePicker, TimePicker } from 'antd';
-import { ArrowLeftOutlined, EditOutlined, PoweroffOutlined, PauseCircleOutlined, QuestionCircleOutlined, UndoOutlined, CheckOutlined, AimOutlined, EnvironmentOutlined, DollarOutlined, ToolOutlined, SendOutlined, PlusOutlined, MinusCircleOutlined, LinkOutlined, DisconnectOutlined, FileTextOutlined, CalendarOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, EditOutlined, PoweroffOutlined, PauseCircleOutlined, QuestionCircleOutlined, UndoOutlined, CheckOutlined, AimOutlined, EnvironmentOutlined, DollarOutlined, ToolOutlined, SendOutlined, PlusOutlined, MinusCircleOutlined, LinkOutlined, DisconnectOutlined, FileTextOutlined, CalendarOutlined, TeamOutlined, UserSwitchOutlined } from '@ant-design/icons';
 import { useNavigate, useParams } from 'react-router-dom';
 import api from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
@@ -1350,13 +1350,18 @@ const OrdersDetailPage: React.FC = () => {
 
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         {order.status === 'new' && canAssignOrder && (
-          <Button type="primary" onClick={openAssignModal} loading={updating}>
+          <Button type="primary" onClick={openAssignModal} loading={updating} icon={<UserSwitchOutlined />}>
             Назначить сотрудника
           </Button>
         )}
-        {['assigned', 'accepted', 'in_progress', 'paused', 'need_help'].includes(order.status) && canAssignOrder && (
-          <Button onClick={openAssignModal} loading={updating}>
+        {canAssignOrder && order.status !== 'new' && !['confirmed', 'cancelled'].includes(order.status) && (
+          <Button onClick={openAssignModal} loading={updating} icon={<UserSwitchOutlined />}>
             Переназначить сотрудника
+          </Button>
+        )}
+        {canManageHelpers && (
+          <Button onClick={openHelpersModal} loading={updating} icon={<TeamOutlined />}>
+            {order.helpers && order.helpers.length > 0 ? 'Изменить помощников' : 'Добавить помощника'}
           </Button>
         )}
         {order.status === 'assigned' && (
