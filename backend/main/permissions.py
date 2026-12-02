@@ -225,6 +225,17 @@ MODULE_RULES = [
 _COMPILED_RULES = [(re.compile(pattern), rules) for pattern, rules in MODULE_RULES]
 _COMPILED_OPEN = [re.compile(pattern) for pattern in OPEN_PATTERNS]
 
+# ── Под-действия заявок ──────────────────────────────────────────────────────
+# Это POST-запросы, но право у них своё: назначение ≠ создание заявки.
+ORDER_ACTION_RULES = [
+    (re.compile(r'^/api/orders/\d+/assign/?$'), 'orders_assign'),
+    (re.compile(r'^/api/orders/\d+/confirm/?$'), 'orders_confirm'),
+    (re.compile(r'^/api/orders/\d+/(cancel|rework)/?$'), 'orders_edit'),
+    (re.compile(r'^/api/orders/\d+/(helpers|mark_problem|resolve_problem|notify_master)/?$'), 'orders_edit'),
+    (re.compile(r'^/api/orders/\d+/(start|pause|resume|accept|complete)/?$'), 'orders_edit'),
+    (re.compile(r'^/api/orders/\d+/(same_address|comments|add_material|return_item)/?$'), None),
+]
+
 
 # Права, которые подразумевают право на просмотр своего раздела:
 # нельзя управлять тем, чего сотрудник не видит в интерфейсе.
@@ -322,6 +333,11 @@ def required_permission(method: str, path: str):
     for prefix in OPEN_PREFIXES:
         if path.startswith(prefix):
             return None
+
+    # Под-действия заявок: у назначения, подтверждения и правки разные права
+    for pattern, perm in ORDER_ACTION_RULES:
+        if pattern.match(path):
+            return perm
 
     for pattern, rules in _COMPILED_RULES:
         if not pattern.match(path):

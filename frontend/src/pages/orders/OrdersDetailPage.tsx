@@ -16,9 +16,11 @@ const OrdersDetailPage: React.FC = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
   const isStaff = user?.role === 'admin' || user?.role === 'dispatcher';
-  // Помощников может менять любой, кому выдано право редактировать/назначать заявки
-  const canManageHelpers = can(user, 'orders_edit') || can(user, 'orders_assign')
-    || can(user, 'orders_create') || isStaff;
+  // Права на действия с заявкой (не только admin/dispatcher — инженер, начальник службы и др.)
+  const canAssignOrder = isStaff || can(user, 'orders_assign');
+  const canConfirmOrder = isStaff || can(user, 'orders_confirm');
+  const canEditOrder = isStaff || can(user, 'orders_edit');
+  const canManageHelpers = canEditOrder || can(user, 'orders_create');
   const [order, setOrder] = useState<Order | null>(null);
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
@@ -86,7 +88,7 @@ const OrdersDetailPage: React.FC = () => {
   };
 
   const fetchAssignableUsers = async () => {
-    if (!isStaff) return;
+    if (!canAssignOrder) return;
     try {
       // Загружаем и мастеров, и всех пользователей
       const [mastersRes, usersRes] = await Promise.all([
@@ -630,7 +632,7 @@ const OrdersDetailPage: React.FC = () => {
         <Descriptions.Item label="Исполнитель">
           <Space>
             <span>{order.master_info?.full_name || 'Не назначен'}</span>
-            {order.master_info && isStaff && (
+            {order.master_info && canAssignOrder && (
               <Button
                 size="small"
                 type="primary"
@@ -721,7 +723,7 @@ const OrdersDetailPage: React.FC = () => {
       </Descriptions>
 
       {/* Объединённые заявки */}
-      {isStaff && (
+      {canEditOrder && (
         <>
           <Divider />
           <Space>
@@ -1347,12 +1349,12 @@ const OrdersDetailPage: React.FC = () => {
       <Divider />
 
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        {order.status === 'new' && isStaff && (
+        {order.status === 'new' && canAssignOrder && (
           <Button type="primary" onClick={openAssignModal} loading={updating}>
             Назначить сотрудника
           </Button>
         )}
-        {['assigned', 'accepted', 'in_progress', 'paused', 'need_help'].includes(order.status) && isStaff && (
+        {['assigned', 'accepted', 'in_progress', 'paused', 'need_help'].includes(order.status) && canAssignOrder && (
           <Button onClick={openAssignModal} loading={updating}>
             Переназначить сотрудника
           </Button>
@@ -1390,7 +1392,7 @@ const OrdersDetailPage: React.FC = () => {
             Продолжить
           </Button>
         )}
-        {order.status === 'completed' && isStaff && (
+        {order.status === 'completed' && canConfirmOrder && (
           <>
             <Button type="primary" icon={<CheckOutlined />} onClick={handleConfirm} loading={updating}>
               Подтвердить
@@ -1400,7 +1402,7 @@ const OrdersDetailPage: React.FC = () => {
             </Button>
           </>
         )}
-        {order.status === 'completed' && !isStaff && (
+        {order.status === 'completed' && !canConfirmOrder && (
           <Tag color="orange">Ожидает подтверждения диспетчера</Tag>
         )}
         <Divider />
@@ -1417,7 +1419,7 @@ const OrdersDetailPage: React.FC = () => {
             Отменить
           </Button>
         )}
-        {!['completed', 'confirmed'].includes(order.status) && isStaff && (
+        {!['completed', 'confirmed'].includes(order.status) && canEditOrder && (
           <Button onClick={() => navigate(`/orders/${order.id}/edit`)}>
             <EditOutlined /> Редактировать
           </Button>
