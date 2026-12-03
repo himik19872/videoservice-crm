@@ -239,6 +239,7 @@ ORDER_ACTION_RULES = [
 # Под-действия клиентов: комментарий — это редактирование, история и проверка дублей — чтение
 CLIENT_ACTION_RULES = [
     (re.compile(r'^/api/clients/check_duplicates/?$'), 'clients_view'),
+    (re.compile(r'^/api/clients/duplicates/?$'), 'clients_view'),
     (re.compile(r'^/api/clients/\d+/comment/?$'), 'clients_edit'),
     (re.compile(r'^/api/clients/\d+/comment_history/?$'), 'clients_view'),
 ]

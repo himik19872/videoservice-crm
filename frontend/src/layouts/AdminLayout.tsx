@@ -7,7 +7,7 @@ import {
   HomeOutlined, CalendarOutlined, MessageOutlined, CalculatorOutlined, ToolOutlined, BankOutlined, FileTextOutlined,
   UserOutlined, CheckCircleOutlined, FileExcelOutlined, HddOutlined,
   PhoneOutlined, ApartmentOutlined, SwapOutlined, SafetyCertificateOutlined,
-  AuditOutlined, BookOutlined,
+  AuditOutlined, BookOutlined, ClearOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
@@ -85,6 +85,11 @@ const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
       key: '/clients',
       icon: <UsergroupAddOutlined />,
       label: 'Клиенты',
+    },
+    {
+      key: '/clients/duplicates',
+      icon: <ClearOutlined />,
+      label: 'Дубли клиентов',
     },
     {
       key: '/legal-entities',
@@ -251,6 +256,7 @@ const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
   ];
 
   /** Меню с учётом выданных сотруднику прав (а не только роли) */
+  const isAdminUser = user?.role === 'admin';
   const allowedMenuItems = menuItems
     .map((item: any) => (item.children
       ? {
@@ -258,9 +264,13 @@ const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
           children: item.children.filter((c: any) => !MENU_PERMS[c.key] || can(user, MENU_PERMS[c.key])),
         }
       : item))
-    .filter((item: any) => (item.children
-      ? item.children.length > 0
-      : !MENU_PERMS[item.key] || can(user, MENU_PERMS[item.key])));
+    .filter((item: any) => {
+      // «Дубли клиентов» — только администратор
+      if (item.key === '/clients/duplicates' && !isAdminUser) return false;
+      return item.children
+        ? item.children.length > 0
+        : !MENU_PERMS[item.key] || can(user, MENU_PERMS[item.key]);
+    });
 
   /** Заголовок страницы: ищем пункт меню, включая подменю */
   const currentTitle = (() => {

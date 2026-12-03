@@ -9,12 +9,13 @@ from rest_framework.authtoken.models import Token
 from django_filters.rest_framework import DjangoFilterBackend
 from django.contrib.auth import authenticate
 from django.contrib.auth.models import User
-from django.db.models import Sum
+from django.db.models import Sum, Count
 from django.utils import timezone
 from django.shortcuts import get_object_or_404
 from django.http import HttpResponse
 from datetime import timedelta
 import threading
+import re
 from .models import Region, Master, Client, Equipment, Order, OrderHistory, Report, Building, TraccarSettings, TraccarDevice, SystemSettings, UserProfile, WorkShift, OrderMedia, PushToken, ClientCommentHistory
 from .models import AuditLog
 from .models import MaxBotSettings, MaxUserLink
@@ -890,6 +891,107 @@ class ClientViewSet(viewsets.ModelViewSet):
             })
 
         return Response({'count': len(duplicates), 'duplicates': duplicates})
+
+    @action(detail=False, methods=['get'], url_path='duplicates')
+    def duplicates(self, request):
+        """
+        Отчёт по дублям клиентов в базе. Доступен только администратору.
+        ?type=all|phone|name|pan|address — какой тип совпадения проверять.
+        Группирует клиентов и отдаёт группы с 2+ записями.
+        """
+        user = request.user
+        role = getattr(getattr(user, 'profile', None), 'role', None)
+        if not (getattr(user, 'is_superuser', False) or role == 'admin'):
+            return Response({'error': 'Доступ только для администратора'}, status=403)
+
+        def norm_name(value):
+            return re.sub(r'\s+', ' ', (value or '')).strip().lower().replace('ё', 'е')
+
+        def norm_phone(value):
+            digits = re.sub(r'\D', '', value or '')
+            return digits[-10:] if len(digits) >= 10 else ''
+
+        def norm_text(value):
+            return re.sub(r'\s+', ' ', (value or '')).strip().lower().replace('ё', 'е')
+
+        dup_type = (request.query_params.get('type') or 'all').strip()
+        search = norm_text(request.query_params.get('q'))
+
+        rows = list(Client.objects.all().values(
+            'id', 'name', 'phone', 'address', 'apartment', 'building_id',
+            'personal_account_number', 'created_at', 'source',
+        ))
+
+        # Число заявок по клиентам — чтобы подсказать, какую карточку оставить
+        order_counts = dict(
+            Order.objects.exclude(client__isnull=True)
+            .values_list('client_id')
+            .annotate(cnt=Count('id'))
+            .values_list('client_id', 'cnt')
+        )
+
+        groups = {}
+
+        def push(key, reason, client):
+            if not key:
+                return
+            bucket = groups.setdefault((reason, key), [])
+            if all(c['id'] != client['id'] for c in bucket):
+                bucket.append(client)
+
+        for c in rows:
+            if dup_type in ('all', 'phone'):
+                push(norm_phone(c['phone']), 'телефон', c)
+            if dup_type in ('all', 'pan'):
+                pan = (c['personal_account_number'] or '').strip()
+                push(pan, 'лицевой счёт', c)
+            if dup_type in ('all', 'name'):
+                full = norm_name(c['name'])
+                if full:
+                    push(full, 'ФИО', c)
+            if dup_type in ('all', 'address'):
+                addr = norm_text(f'{c["address"] or ""}|{c["apartment"] or ""}')
+                if addr.strip('|'):
+                    push(addr, 'адрес', c)
+
+        result = []
+        for (reason, key), clients in groups.items():
+            if len(clients) < 2:
+                continue
+            # Фильтр поиска по ФИО/телефону/адресу
+            if search:
+                haystack = ' '.join(norm_text(str(c.get(f) or '')) for c in clients
+                                    for f in ('name', 'phone', 'address'))
+                if search not in haystack:
+                    continue
+            items = []
+            for c in sorted(clients, key=lambda x: x['id']):
+                c = dict(c)
+                c['orders_count'] = order_counts.get(c['id'], 0)
+                c['created_at'] = c['created_at'].isoformat() if c['created_at'] else None
+                items.append(c)
+            # Рекомендация: оставляем карточку с большим числом заявок, при равенстве — самую старую
+            best = sorted(items, key=lambda x: (-x['orders_count'], x['id']))[0]
+            result.append({
+                'reason': reason,
+                'key': key,
+                'count': len(items),
+                'recommended_id': best['id'],
+                'clients': items,
+            })
+
+        # Сортировка: больше дублей — выше
+        result.sort(key=lambda g: (-g['count'], g['reason'], g['key']))
+
+        total_clients = sum(g['count'] for g in result)
+        return Response({
+            'type': dup_type,
+            'total_groups': len(result),
+            'total_clients': total_clients,
+            'extra_clients': sum(g['count'] - 1 for g in result),
+            'groups': result,
+            'scanned': len(rows),
+        })
 
     @action(detail=False, methods=['get'])
     def street_autocomplete(self, request):

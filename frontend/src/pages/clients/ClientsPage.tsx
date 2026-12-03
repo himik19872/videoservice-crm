@@ -183,7 +183,7 @@ const ClientsPage: React.FC = () => {
     setFlatOptions([]);
 
     if (bid) {
-      api.get('/clients/flat_autocomplete/', { params: { building_id: option.buildingId } })
+      api.get('/clients/flat_autocomplete/', { params: { building_id: bid } })
         .then(r => {
           const opts = (r.data || []).map((f: any) => ({
             value: f.label,

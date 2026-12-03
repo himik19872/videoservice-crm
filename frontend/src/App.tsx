@@ -15,6 +15,7 @@ import OrdersConfirmPage from './pages/orders/OrdersConfirmPage';
 import ClientsPage from './pages/clients/ClientsPage';
 import ClientsCreatePage from './pages/clients/ClientsCreatePage';
 import ClientsDetailPage from './pages/clients/ClientsDetailPage';
+import ClientsDuplicatesPage from './pages/clients/ClientsDuplicatesPage';
 import EquipmentPage from './pages/equipment/EquipmentPage';
 import EquipmentCreatePage from './pages/equipment/EquipmentCreatePage';
 import EquipmentDetailPage from './pages/equipment/EquipmentDetailPage';
@@ -111,6 +112,7 @@ function AppContent() {
           <Route path="/legal-entities" element={<LegalEntitiesPage />} />
           <Route path="/clients" element={<ClientsPage />} />
           <Route path="/clients/create" element={<ClientsCreatePage />} />
+
           <Route path="/clients/:id" element={<ClientsDetailPage />} />
           <Route path="/equipment" element={<EquipmentPage />} />
           <Route path="/equipment/create" element={<EquipmentCreatePage />} />
@@ -164,6 +166,7 @@ function AppContent() {
         <Route path="/legal-entities" element={<LegalEntitiesPage />} />
         <Route path="/clients" element={<ClientsPage />} />
         <Route path="/clients/create" element={<ClientsCreatePage />} />
+        <Route path="/clients/duplicates" element={<ClientsDuplicatesPage />} />
         <Route path="/clients/:id" element={<ClientsDetailPage />} />
         <Route path="/equipment" element={<EquipmentPage />} />
         <Route path="/equipment/create" element={<EquipmentCreatePage />} />
