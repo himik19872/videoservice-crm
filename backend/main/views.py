@@ -1423,10 +1423,15 @@ class OrderViewSet(viewsets.ModelViewSet):
                         status=status.HTTP_400_BAD_REQUEST
                     )
                 if instance.photo_report_required and not instance.media.exists():
-                    return Response(
-                        {'error': 'Для этой заявки требуется фото/видео отчёт. Прикрепите файлы перед завершением.'},
-                        status=status.HTTP_400_BAD_REQUEST
-                    )
+                    from .permissions import is_executor as _is_executor_photo
+                    # Фотоотчёт обязателен для исполнителя; руководство/диспетчер
+                    # может закрыть заявку без него (факт фиксируется в истории)
+                    if _is_executor_photo(user):
+                        return Response(
+                            {'error': 'Для этой заявки требуется фото/видео отчёт. Прикрепите файлы перед завершением.'},
+                            status=status.HTTP_400_BAD_REQUEST
+                        )
+                    notes = (notes + '\n⚠️ Закрыто без фотоотчёта (сотрудник с правом подтверждения)').strip()
                 # Регламент: просроченную заявку мастер закрывает только с причиной
                 late_reason = (request.data.get('late_reason') or '').strip()
                 from .permissions import is_executor as _is_executor

@@ -21,6 +21,8 @@ const OrdersDetailPage: React.FC = () => {
   const canConfirmOrder = isStaff || can(user, 'orders_confirm');
   const canEditOrder = isStaff || can(user, 'orders_edit');
   const canManageHelpers = canEditOrder || can(user, 'orders_create');
+  // Исполнитель (мастер/монтажник) — для него причина просрочки обязательна
+  const isExecutor = user?.role === 'master' || user?.role === 'installer';
   const [order, setOrder] = useState<Order | null>(null);
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
@@ -45,6 +47,10 @@ const OrdersDetailPage: React.FC = () => {
   const [inventoryLoading, setInventoryLoading] = useState(false);
   const [materialForm, setMaterialForm] = useState<Record<number, { qty: number; needReturn: boolean; oldDesc: string; oldSerial: string; serials: string }>>({});
   const [materialSaving, setMaterialSaving] = useState(false);
+  // Закрытие заявки: описание работ + причина просрочки
+  const [completeModalOpen, setCompleteModalOpen] = useState(false);
+  const [completeNotes, setCompleteNotes] = useState('');
+  const [completeLateReason, setCompleteLateReason] = useState('');
   // Объединение заявок
   const [linkModalOpen, setLinkModalOpen] = useState(false);
   const [linkSearchText, setLinkSearchText] = useState('');
@@ -489,12 +495,26 @@ const OrdersDetailPage: React.FC = () => {
   const handleAccept = () => handleStatusChange('accepted', 'Заявка принята');
   const handleStart = () => handleStatusChange('in_progress', 'Начато выполнение');
   const handleComplete = () => {
-    const notes = prompt('Опишите, что сделано по заявке (обязательно):');
-    if (!notes || !notes.trim()) {
-      message.warning('Необходимо описать проделанную работу');
+    setCompleteNotes('');
+    setCompleteLateReason(order?.late_reason || '');
+    setCompleteModalOpen(true);
+  };
+
+  const submitComplete = async () => {
+    if (!completeNotes.trim()) {
+      message.warning('Опишите, что сделано по заявке');
       return;
     }
-    handleStatusChange('completed', notes);
+    const overdue = order?.sla_state === 'overdue';
+    // Причину просрочки требует только исполнитель (мастер/монтажник)
+    if (overdue && isExecutor && !completeLateReason.trim()) {
+      message.warning('Укажите причину просрочки');
+      return;
+    }
+    setCompleteModalOpen(false);
+    await handleStatusChange('completed', completeNotes, {
+      ...(completeLateReason.trim() ? { late_reason: completeLateReason.trim() } : {}),
+    });
   };
   const handleCancel = () => handleStatusChange('cancelled', 'Заявка отменена');
   const handlePause = () => {
@@ -1391,10 +1411,16 @@ const OrdersDetailPage: React.FC = () => {
           <Button type="primary" icon={<PoweroffOutlined />} onClick={handleStart} loading={updating}>
             Продолжить
           </Button>
-        )}
-        {order.status === 'need_help' && (
+        )}        {order.status === 'need_help' && (
           <Button type="primary" icon={<PoweroffOutlined />} onClick={handleStart} loading={updating}>
             Продолжить
+          </Button>
+        )}
+        {/* Сотрудник с правом редактирования (диспетчер, начальник службы и др.)
+            может закрыть заявку из любого активного статуса */}
+        {canEditOrder && !['in_progress', 'completed', 'confirmed', 'cancelled'].includes(order.status) && (
+          <Button type="primary" icon={<CheckOutlined />} onClick={handleComplete} loading={updating}>
+            Завершить заявку
           </Button>
         )}
         {order.status === 'completed' && canConfirmOrder && (
@@ -1430,6 +1456,52 @@ const OrdersDetailPage: React.FC = () => {
           </Button>
         )}
       </div>
+
+      <Modal
+        title="Завершение заявки"
+        open={completeModalOpen}
+        onOk={submitComplete}
+        onCancel={() => setCompleteModalOpen(false)}
+        okText="Завершить"
+        cancelText="Отмена"
+        confirmLoading={updating}
+        width={560}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size="middle">
+          {order?.sla_state === 'overdue' && (
+            <div style={{
+              background: '#fff1f0', border: '1px solid #ffa39e',
+              borderRadius: 6, padding: '8px 10px', fontSize: 13, color: '#a8071a',
+            }}>
+              ⏰ Заявка просрочена по регламенту. Причина просрочки попадёт в историю и отчёт по срокам.
+            </div>
+          )}
+          <div>
+            <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
+              Что сделано по заявке <Text type="danger">*</Text>
+            </Text>
+            <Input.TextArea
+              rows={4}
+              value={completeNotes}
+              onChange={e => setCompleteNotes(e.target.value)}
+              placeholder="Например: заменён замок, проверена работа домофона"
+            />
+          </div>
+          {order?.sla_state === 'overdue' && (
+            <div>
+              <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
+                Причина просрочки {isExecutor ? <Text type="danger">*</Text> : <Text type="secondary">(необязательно)</Text>}
+              </Text>
+              <Input.TextArea
+                rows={2}
+                value={completeLateReason}
+                onChange={e => setCompleteLateReason(e.target.value)}
+                placeholder="Например: не было доступа в квартиру, ждали запчасть"
+              />
+            </div>
+          )}
+        </Space>
+      </Modal>
 
       <Modal
         title="Назначить сотрудника"

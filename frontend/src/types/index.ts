@@ -204,6 +204,8 @@ export interface Order {
   sla_state?: 'ok' | 'warning' | 'overdue' | 'done' | 'done_late' | 'cancelled' | 'none';
   sla_left_hours?: number | null;
   sla_hours?: number;
+  /** Причина просрочки, указанная при закрытии */
+  late_reason?: string | null;
 }
 
 export interface EstimateInfo {
