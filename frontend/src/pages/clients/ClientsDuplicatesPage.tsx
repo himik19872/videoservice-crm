@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import {
-  Card, Table, Tag, Button, Space, Select, Input, Typography, Statistic,
+  Card, Table, Tag, Button, Space, Input, Typography, Statistic,
   Row, Col, message, Popconfirm, Alert, Tooltip, Empty, Spin, Result,
 } from 'antd';
 import { DeleteOutlined, ReloadOutlined, SearchOutlined, ExportOutlined } from '@ant-design/icons';
@@ -26,26 +26,15 @@ interface DupClient {
 interface DupGroup {
   reason: string;
   key: string;
+  label?: string;
   count: number;
   recommended_id: number;
   clients: DupClient[];
 }
 
-const TYPE_OPTIONS = [
-  { value: 'all', label: 'Все совпадения' },
-  { value: 'phone', label: 'По телефону' },
-  { value: 'name', label: 'По ФИО' },
-  { value: 'pan', label: 'По лицевому счёту' },
-  { value: 'address', label: 'По адресу' },
-];
-
 const REASON_COLORS: Record<string, string> = {
-  'телефон': 'blue',
-  'ФИО': 'purple',
-  'лицевой счёт': 'orange',
-  'адрес': 'green',
+  'адрес и квартира': 'green',
 };
-
 const ClientsDuplicatesPage: React.FC = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
@@ -53,7 +42,6 @@ const ClientsDuplicatesPage: React.FC = () => {
 
   const [loading, setLoading] = useState(false);
   const [groups, setGroups] = useState<DupGroup[]>([]);
-  const [type, setType] = useState('all');
   const [query, setQuery] = useState('');
   const [summary, setSummary] = useState({ groups: 0, clients: 0, extra: 0, scanned: 0 });
   const [deletingId, setDeletingId] = useState<number | null>(null);
@@ -61,7 +49,7 @@ const ClientsDuplicatesPage: React.FC = () => {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api.get('/clients/duplicates/', { params: { type } });
+      const res = await api.get('/clients/duplicates/');
       setGroups(res.data.groups || []);
       setSummary({
         groups: res.data.total_groups || 0,
@@ -78,7 +66,7 @@ const ClientsDuplicatesPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [type]);
+  }, []);
 
   useEffect(() => {
     if (isAdmin) load();
@@ -179,12 +167,13 @@ const ClientsDuplicatesPage: React.FC = () => {
         type="info"
         showIcon
         style={{ marginBottom: 16 }}
-        message="Как разбирать дубли"
+        message="Дубли ищутся только по адресу (дом + квартира)"
         description={
           <span style={{ fontSize: 13 }}>
-            1. Откройте самый «полный» клиент — обычно это карточка с бóльшим числом заявок
-            (отмечена зелёным «рекомендуется оставить»).<br />
-            2. Перенесите нужные данные из лишних карточек (в карточке клиента есть комментарий и история).<br />
+            ФИО и телефоны не используются — в базе слишком много тёзок и общих номеров.
+            В группу попадают карточки с одинаковым домом и номером квартиры.<br />
+            1. Откройте карточку с бóльшим числом заявок (отмечена зелёным «рекомендуется оставить»).<br />
+            2. Перенесите нужные данные из лишних карточек.<br />
             3. Удалите лишние карточки кнопкой 🗑.
           </span>
         }
@@ -215,19 +204,13 @@ const ClientsDuplicatesPage: React.FC = () => {
         title="Группы совпадений"
         extra={
           <Space>
-            <Select
-              value={type}
-              onChange={setType}
-              options={TYPE_OPTIONS}
-              style={{ width: 190 }}
-            />
             <Input
               allowClear
               prefix={<SearchOutlined />}
-              placeholder="Поиск по ФИО / телефону / адресу"
+              placeholder="Поиск по адресу / ФИО / телефону"
               value={query}
               onChange={e => setQuery(e.target.value)}
-              style={{ width: 280 }}
+              style={{ width: 300 }}
             />
             <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>
               Обновить
@@ -260,18 +243,10 @@ const ClientsDuplicatesPage: React.FC = () => {
             }}
             columns={[
               {
-                title: 'Совпадение', dataIndex: 'reason', key: 'reason', width: 150,
-                render: (v: string) => (
-                  <Tag color={REASON_COLORS[v] || 'default'}>{v}</Tag>
-                ),
-              },
-              {
-                title: 'Значение', dataIndex: 'key', key: 'key',
-                render: (v: string, g: DupGroup) => (
-                  <Tooltip title={v}>
-                    <Text ellipsis style={{ maxWidth: 380 }}>
-                      {g.reason === 'телефон' ? `…${v}` : v}
-                    </Text>
+                title: 'Адрес (дом, квартира)', key: 'label',
+                render: (_: any, g: DupGroup) => (
+                  <Tooltip title={g.key}>
+                    <Text strong>{g.label || g.key}</Text>
                   </Tooltip>
                 ),
               },

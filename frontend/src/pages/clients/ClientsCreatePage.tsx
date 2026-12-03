@@ -53,11 +53,11 @@ const ClientsCreatePage: React.FC = () => {
   const onFinish = async (values: ClientFormValues) => {
     setLoading(true);
     try {
-      // Проверяем, нет ли уже такого клиента (ФИО / телефон / адрес)
+      // Проверяем, нет ли клиента по этому же адресу (дом + квартира)
       const check = await api.post('/clients/check_duplicates/', {
-        name: (values as any).full_name,
-        phone: (values as any).phone,
         address: (values as any).address,
+        building_id: (values as any).building_id,
+        apartment: (values as any).apartment,
       });
       const found = check.data?.duplicates || [];
       if (found.length > 0) {
@@ -141,7 +141,15 @@ const ClientsCreatePage: React.FC = () => {
           label="Адрес"
           rules={[{ required: true, message: 'Введите адрес' }]}
         >
-          <Input placeholder="Введите адрес" />
+          <Input placeholder="Улица, дом" />
+        </Form.Item>
+
+        <Form.Item
+          name="apartment"
+          label="Квартира / помещение"
+          extra="Нужна для проверки дублей — по адресу и квартире ищутся совпадения"
+        >
+          <Input placeholder="Например, 12" />
         </Form.Item>
 
         {/* Блок для юридического лица */}
@@ -210,7 +218,7 @@ const ClientsCreatePage: React.FC = () => {
 
       {/* Модалка проверки дублей */}
       <Modal
-        title="⚠️ Похожий клиент уже есть в базе"
+        title="⚠️ По адресу уже есть клиент"
         open={dupModal}
         onCancel={() => setDupModal(false)}
         width={860}
@@ -227,12 +235,13 @@ const ClientsCreatePage: React.FC = () => {
           type="warning"
           showIcon
           style={{ marginBottom: 12 }}
-          message="Проверьте совпадения ниже"
+          message="Проверьте совпадения по адресу"
           description={
             <span style={{ fontSize: 13 }}>
+              В базе уже есть клиент с таким же адресом и квартирой. Поиск идёт только по адресу —
+              ФИО и телефоны не учитываются, т.к. слишком часто совпадают.
               Если это тот же человек — нажмите «Обновить этого клиента»: данные из формы
-              (телефон, адрес, e-mail, примечания) обновятся у существующей карточки,
-              дубль не появится.
+              обновятся у существующей карточки, дубль не появится.
             </span>
           }
         />

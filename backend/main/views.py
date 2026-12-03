@@ -828,93 +828,121 @@ class ClientViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['post'], url_path='check_duplicates')
     def check_duplicates(self, request):
         """
-        Поиск похожих клиентов перед созданием.
-        Совпадения: лицевой счёт, телефон, ФИО (+адрес).
-        Возвращает до 10 кандидатов с причинами совпадения.
+        Поиск дублей клиента перед созданием — ТОЛЬКО по адресу (дом + квартира).
+        ФИО и телефон не используются: в базе слишком много тёзок.
+        Возвращает до 10 кандидатов.
         """
-        def norm_name(value):
+        def norm_flat(value):
+            """Номер квартиры: без пробелов, в нижнем регистре, без ведущих нулей."""
+            v = re.sub(r'\s+', '', (value or '')).lower()
+            m = re.match(r'^0*(\d+)(.*)$', v)
+            return (m.group(1) + m.group(2)) if m else v
+
+        def flat_from_address(value):
+            m = re.search(r'(?:кв\.?|квартира|кв-ра)\s*([0-9]+[а-яa-z]?)', value or '', re.I)
+            return norm_flat(m.group(1)) if m else ''
+
+        def norm_text(value):
             return re.sub(r'\s+', ' ', (value or '')).strip().lower().replace('ё', 'е')
 
-        def norm_phone(value):
-            digits = re.sub(r'\D', '', value or '')
-            return digits[-10:] if len(digits) >= 10 else digits
+        def norm_base(value):
+            """Базовый адрес без квартиры, пунктуации и служебных слов."""
+            v = re.sub(r'[^0-9a-zа-я]+', ' ', (value or '').lower().replace('ё', 'е')).strip()
+            v = re.sub(r'\b(ул|улица|д|дом|кв|квартира|корп|корпус|стр|строение|пом|помещение)\b', ' ', v)
+            return re.sub(r'\s+', ' ', v).strip()
 
-        name = norm_name(request.data.get('name'))
-        phone = norm_phone(request.data.get('phone'))
-        address = (request.data.get('address') or '').strip().lower()
-        building_id = str(request.data.get('building_id') or '')
-        apartment = (request.data.get('apartment') or '').strip().lower()
-        pan = (request.data.get('personal_account_number') or '').strip()
+        def addr_key(address, apartment, building_id):
+            flat = norm_flat(apartment) or flat_from_address(address)
+            if not flat:
+                return '', flat
+            if building_id:
+                return f'b{int(building_id)}|{flat}', flat
+            base = re.sub(r'(?:,?\s*)(?:кв\.?|квартира|кв-ра)\s*[0-9]+[а-яa-z]?', '', address or '', flags=re.I)
+            base = norm_base(base)
+            return (f'a{base}|{flat}' if base else ''), flat
 
-        found = {}
+        address = request.data.get('address') or ''
+        apartment = request.data.get('apartment') or ''
+        building_id = request.data.get('building_id') or None
 
-        def add(client, reason):
-            item = found.setdefault(client.id, {'client': client, 'reasons': []})
-            if reason not in item['reasons']:
-                item['reasons'].append(reason)
+        key, flat = addr_key(address, apartment, building_id)
+        if not key:
+            return Response({'count': 0, 'duplicates': []})
 
-        if pan:
-            for client in Client.objects.filter(personal_account_number=pan)[:10]:
-                add(client, 'лицевой счёт')
-
-        if phone:
-            for client in Client.objects.filter(phone__icontains=phone)[:20]:
-                if norm_phone(client.phone) == phone:
-                    add(client, 'телефон')
-
-        if name:
-            first_word = name.split()[0]
-            for client in Client.objects.filter(name__icontains=first_word)[:50]:
-                if norm_name(client.name) != name:
-                    continue
-                same_building = (
-                    building_id and str(client.building_id or '') == building_id
-                    and (client.apartment or '').strip().lower() == apartment
-                )
-                same_text_address = address and (client.address or '').strip().lower() == address
-                add(client, 'ФИО и адрес' if (same_building or same_text_address) else 'ФИО')
+        if building_id:
+            candidates = Client.objects.filter(building_id=building_id)
+        else:
+            base = key[1:].split('|')[0]
+            tokens = [t for t in re.split(r'[^0-9a-zа-я]+', base) if len(t) >= 3]
+            probe = max(tokens, key=len) if tokens else ''
+            candidates = (Client.objects.filter(address__icontains=probe)
+                          if probe else Client.objects.none())
 
         duplicates = []
-        for item in list(found.values())[:10]:
-            client = item['client']
-            duplicates.append({
-                'id': client.id,
-                'name': client.name,
-                'phone': client.phone,
-                'address': client.address,
-                'apartment': client.apartment,
-                'building_id': client.building_id,
-                'personal_account_number': client.personal_account_number,
-                'source': client.source,
-                'created_at': client.created_at.isoformat(),
-                'reasons': item['reasons'],
-            })
+        seen = set()
+        for client in candidates:
+            if client.id in seen:
+                continue
+            c_key, _ = addr_key(client.address, client.apartment, client.building_id)
+            if c_key and c_key == key:
+                seen.add(client.id)
+                duplicates.append({
+                    'id': client.id,
+                    'name': client.name,
+                    'phone': client.phone,
+                    'address': client.address,
+                    'apartment': client.apartment,
+                    'building_id': client.building_id,
+                    'personal_account_number': client.personal_account_number,
+                    'source': client.source,
+                    'created_at': client.created_at.isoformat(),
+                    'reasons': ['адрес и квартира'],
+                })
+            if len(duplicates) >= 10:
+                break
 
         return Response({'count': len(duplicates), 'duplicates': duplicates})
 
     @action(detail=False, methods=['get'], url_path='duplicates')
     def duplicates(self, request):
         """
-        Отчёт по дублям клиентов в базе. Доступен только администратору.
-        ?type=all|phone|name|pan|address — какой тип совпадения проверять.
-        Группирует клиентов и отдаёт группы с 2+ записями.
+        Отчёт по дублям клиентов — ТОЛЬКО по адресу (дом + квартира).
+        Доступен только администратору.
+        ФИО/телефон не используются: слишком много ложных совпадений.
         """
         user = request.user
         role = getattr(getattr(user, 'profile', None), 'role', None)
         if not (getattr(user, 'is_superuser', False) or role == 'admin'):
             return Response({'error': 'Доступ только для администратора'}, status=403)
 
-        def norm_name(value):
-            return re.sub(r'\s+', ' ', (value or '')).strip().lower().replace('ё', 'е')
+        def norm_flat(value):
+            v = re.sub(r'\s+', '', (value or '')).lower()
+            m = re.match(r'^0*(\d+)(.*)$', v)
+            return (m.group(1) + m.group(2)) if m else v
 
-        def norm_phone(value):
-            digits = re.sub(r'\D', '', value or '')
-            return digits[-10:] if len(digits) >= 10 else ''
+        def flat_from_address(value):
+            m = re.search(r'(?:кв\.?|квартира|кв-ра)\s*([0-9]+[а-яa-z]?)', value or '', re.I)
+            return norm_flat(m.group(1)) if m else ''
 
         def norm_text(value):
             return re.sub(r'\s+', ' ', (value or '')).strip().lower().replace('ё', 'е')
 
-        dup_type = (request.query_params.get('type') or 'all').strip()
+        def norm_base(value):
+            """Базовый адрес без квартиры, пунктуации и служебных слов."""
+            v = re.sub(r'[^0-9a-zа-я]+', ' ', (value or '').lower().replace('ё', 'е')).strip()
+            v = re.sub(r'\b(ул|улица|д|дом|кв|квартира|корп|корпус|стр|строение|пом|помещение)\b', ' ', v)
+            return re.sub(r'\s+', ' ', v).strip()
+
+        def addr_key(address, apartment, building_id):
+            flat = norm_flat(apartment) or flat_from_address(address)
+            if not flat:
+                return '', ''
+            if building_id:
+                return f'b{int(building_id)}|{flat}', flat
+            base = re.sub(r'(?:,?\s*)(?:кв\.?|квартира|кв-ра)\s*[0-9]+[а-яa-z]?', '', address or '', flags=re.I)
+            base = norm_base(base)
+            return (f'a{base}|{flat}' if base else ''), flat
+
         search = norm_text(request.query_params.get('q'))
 
         rows = list(Client.objects.all().values(
@@ -931,34 +959,19 @@ class ClientViewSet(viewsets.ModelViewSet):
         )
 
         groups = {}
-
-        def push(key, reason, client):
-            if not key:
-                return
-            bucket = groups.setdefault((reason, key), [])
-            if all(c['id'] != client['id'] for c in bucket):
-                bucket.append(client)
-
+        skipped_no_flat = 0
         for c in rows:
-            if dup_type in ('all', 'phone'):
-                push(norm_phone(c['phone']), 'телефон', c)
-            if dup_type in ('all', 'pan'):
-                pan = (c['personal_account_number'] or '').strip()
-                push(pan, 'лицевой счёт', c)
-            if dup_type in ('all', 'name'):
-                full = norm_name(c['name'])
-                if full:
-                    push(full, 'ФИО', c)
-            if dup_type in ('all', 'address'):
-                addr = norm_text(f'{c["address"] or ""}|{c["apartment"] or ""}')
-                if addr.strip('|'):
-                    push(addr, 'адрес', c)
+            key, flat = addr_key(c['address'], c['apartment'], c['building_id'])
+            if not key:
+                if not flat:
+                    skipped_no_flat += 1
+                continue
+            groups.setdefault(key, []).append(c)
 
         result = []
-        for (reason, key), clients in groups.items():
+        for key, clients in groups.items():
             if len(clients) < 2:
                 continue
-            # Фильтр поиска по ФИО/телефону/адресу
             if search:
                 haystack = ' '.join(norm_text(str(c.get(f) or '')) for c in clients
                                     for f in ('name', 'phone', 'address'))
@@ -972,25 +985,31 @@ class ClientViewSet(viewsets.ModelViewSet):
                 items.append(c)
             # Рекомендация: оставляем карточку с большим числом заявок, при равенстве — самую старую
             best = sorted(items, key=lambda x: (-x['orders_count'], x['id']))[0]
+            first = items[0]
+            label = first['address'] or ''
+            if first['apartment']:
+                label += f', кв. {first["apartment"]}'
             result.append({
-                'reason': reason,
+                'reason': 'адрес и квартира',
                 'key': key,
+                'label': label,
                 'count': len(items),
                 'recommended_id': best['id'],
                 'clients': items,
             })
 
-        # Сортировка: больше дублей — выше
-        result.sort(key=lambda g: (-g['count'], g['reason'], g['key']))
+        # Сортировка: больше дублей — выше, затем по адресу
+        result.sort(key=lambda g: (-g['count'], g['label']))
 
         total_clients = sum(g['count'] for g in result)
         return Response({
-            'type': dup_type,
+            'type': 'address',
             'total_groups': len(result),
             'total_clients': total_clients,
             'extra_clients': sum(g['count'] - 1 for g in result),
             'groups': result,
             'scanned': len(rows),
+            'skipped_no_flat': skipped_no_flat,
         })
 
     @action(detail=False, methods=['get'])
