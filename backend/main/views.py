@@ -15,7 +15,7 @@ from django.shortcuts import get_object_or_404
 from django.http import HttpResponse
 from datetime import timedelta
 import threading
-from .models import Region, Master, Client, Equipment, Order, OrderHistory, Report, Building, TraccarSettings, TraccarDevice, SystemSettings, UserProfile, WorkShift, OrderMedia, PushToken
+from .models import Region, Master, Client, Equipment, Order, OrderHistory, Report, Building, TraccarSettings, TraccarDevice, SystemSettings, UserProfile, WorkShift, OrderMedia, PushToken, ClientCommentHistory
 from .models import AuditLog
 from .models import MaxBotSettings, MaxUserLink
 from .models import InventoryItem, InventoryMovement, Payment, MasterSalary
@@ -775,6 +775,122 @@ class ClientViewSet(viewsets.ModelViewSet):
             })
 
         return Response(data)
+
+    @action(detail=True, methods=['post'], url_path='comment')
+    def update_comment(self, request, pk=None):
+        """Сохранить комментарий по клиенту и записать изменение в историю."""
+        client = self.get_object()
+        text = (request.data.get('comment') or '').strip()
+        old_text = (client.comment or '').strip()
+
+        if text == old_text:
+            return Response({'ok': True, 'changed': False, 'comment': old_text})
+
+        client.comment = text
+        client.save(update_fields=['comment'])
+        ClientCommentHistory.objects.create(
+            client=client,
+            changed_by=request.user,
+            old_text=old_text,
+            new_text=text,
+        )
+        try:
+            from .middleware import log_manual_action
+            log_manual_action(
+                request.user, 'update', 'Клиент',
+                object_repr=client.name, object_id=client.id,
+                details={'field': 'comment', 'old': old_text[:200], 'new': text[:200]},
+                request=request,
+            )
+        except Exception:
+            pass
+
+        return Response({'ok': True, 'changed': True, 'comment': text})
+
+    @action(detail=True, methods=['get'], url_path='comment_history')
+    def comment_history(self, request, pk=None):
+        """История изменений комментария: кто, когда, что было и стало."""
+        client = self.get_object()
+        rows = client.comment_history.select_related('changed_by').all()[:200]
+        return Response([{
+            'id': h.id,
+            'changed_by': h.changed_by_id,
+            'changed_by_name': (
+                (h.changed_by.get_full_name() or h.changed_by.username)
+                if h.changed_by else 'Система'
+            ),
+            'old_text': h.old_text,
+            'new_text': h.new_text,
+            'created_at': h.created_at.isoformat(),
+        } for h in rows])
+
+    @action(detail=False, methods=['post'], url_path='check_duplicates')
+    def check_duplicates(self, request):
+        """
+        Поиск похожих клиентов перед созданием.
+        Совпадения: лицевой счёт, телефон, ФИО (+адрес).
+        Возвращает до 10 кандидатов с причинами совпадения.
+        """
+        def norm_name(value):
+            return re.sub(r'\s+', ' ', (value or '')).strip().lower().replace('ё', 'е')
+
+        def norm_phone(value):
+            digits = re.sub(r'\D', '', value or '')
+            return digits[-10:] if len(digits) >= 10 else digits
+
+        name = norm_name(request.data.get('name'))
+        phone = norm_phone(request.data.get('phone'))
+        address = (request.data.get('address') or '').strip().lower()
+        building_id = str(request.data.get('building_id') or '')
+        apartment = (request.data.get('apartment') or '').strip().lower()
+        pan = (request.data.get('personal_account_number') or '').strip()
+
+        found = {}
+
+        def add(client, reason):
+            item = found.setdefault(client.id, {'client': client, 'reasons': []})
+            if reason not in item['reasons']:
+                item['reasons'].append(reason)
+
+        if pan:
+            for client in Client.objects.filter(personal_account_number=pan)[:10]:
+                add(client, 'лицевой счёт')
+
+        if phone:
+            for client in Client.objects.filter(phone__icontains=phone)[:20]:
+                if norm_phone(client.phone) == phone:
+                    add(client, 'телефон')
+
+        if name:
+            first_word = name.split()[0]
+            for client in Client.objects.filter(name__icontains=first_word)[:50]:
+                if norm_name(client.name) != name:
+                    continue
+                same_building = (
+                    building_id and str(client.building_id or '') == building_id
+                    and (client.apartment or '').strip().lower() == apartment
+                )
+                same_text_address = address and (client.address or '').strip().lower() == address
+                add(client, 'ФИО и адрес' if (same_building or same_text_address) else 'ФИО')
+
+        duplicates = []
+        for item in list(found.values())[:10]:
+            client = item['client']
+            duplicates.append({
+                'id': client.id,
+                'name': client.name,
+                'phone': client.phone,
+                'address': client.address,
+                'apartment': client.apartment,
+                'building_id': client.building_id,
+                'personal_account_number': client.personal_account_number,
+                'source': client.source,
+                'created_at': client.created_at.isoformat(),
+                'reasons': item['reasons'],
+            })
+
+        return Response({'count': len(duplicates), 'duplicates': duplicates})
+
     @action(detail=False, methods=['get'])
     def street_autocomplete(self, request):
         """Умный поиск: улица → номера домов из базы.

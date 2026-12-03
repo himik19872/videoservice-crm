@@ -498,6 +498,8 @@ class Client(models.Model):
                               choices=[('manual', _('Ручной ввод')), ('excel_import', _('Импорт Excel (ТСЖ)')), ('erc', _('ЕРЦ')), ('bitrix24', _('Битрикс24'))])
     created_at = models.DateTimeField(auto_now_add=True, verbose_name=_('Дата добавления'))
     notes = models.TextField(blank=True, verbose_name=_('Примечания'))
+    # Комментарий по клиенту: его ведут диспетчеры и другие сотрудники с правом clients_edit
+    comment = models.TextField(blank=True, default='', verbose_name=_('Комментарий'))
     is_active = models.BooleanField(default=True, verbose_name=_('Активен'), help_text=_('Снимите галочку для умерших/съехавших — они исключаются из статистики'))
     apartment_obj = models.ForeignKey('Apartment', on_delete=models.SET_NULL, null=True, blank=True, related_name='residents', verbose_name=_('Квартира (объект)'))
 
@@ -514,6 +516,26 @@ class Client(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.phone})"
+
+
+class ClientCommentHistory(models.Model):
+    """История изменений комментария по клиенту: кто, когда и что изменил."""
+    client = models.ForeignKey(Client, on_delete=models.CASCADE,
+                               related_name='comment_history', verbose_name=_('Клиент'))
+    changed_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name='client_comment_changes', verbose_name=_('Изменил'))
+    old_text = models.TextField(blank=True, default='', verbose_name=_('Было'))
+    new_text = models.TextField(blank=True, default='', verbose_name=_('Стало'))
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name=_('Когда'))
+
+    class Meta:
+        verbose_name = _('История комментария клиента')
+        verbose_name_plural = _('История комментариев клиентов')
+        ordering = ['-created_at']
+
+    def __str__(self):
+        author = self.changed_by.get_full_name() if self.changed_by else 'система'
+        return f'{self.client} — {author}'
 
 
 class PaymentRecord(models.Model):

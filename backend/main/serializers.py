@@ -224,7 +224,7 @@ class ClientSerializer(serializers.ModelSerializer):
             'building', 'entrance', 'entrance_number',
             'apartment', 'district',
             'contract_type', 'erc_enabled', 'tariff', 'tariff_name', 'tariff_amount',
-            'monthly_payment', 'source', 'notes',
+            'monthly_payment', 'source', 'notes', 'comment',
             'bank_name', 'bik', 'corr_account', 'settlement_account',
             'created_at',
         ]

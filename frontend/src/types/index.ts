@@ -28,6 +28,8 @@ export interface Client {
   phone: string;
   email?: string;
   address: string;
+  // Комментарий по клиенту (ведут сотрудники с правом clients_edit)
+  comment?: string;
   region?: Region;
   region_id?: number;
   personal_account_number?: string;
@@ -44,6 +46,8 @@ export interface Client {
   tariff_amount?: string;
   monthly_payment: string;
   source: 'manual' | 'excel_import' | 'erc';
+  /** ID дома (адресная структура) */
+  building?: number | null;
   is_legal?: boolean;
   legal_type?: string;
   inn?: string;

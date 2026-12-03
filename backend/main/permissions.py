@@ -236,6 +236,13 @@ ORDER_ACTION_RULES = [
     (re.compile(r'^/api/orders/\d+/(same_address|comments|add_material|return_item)/?$'), None),
 ]
 
+# Под-действия клиентов: комментарий — это редактирование, история и проверка дублей — чтение
+CLIENT_ACTION_RULES = [
+    (re.compile(r'^/api/clients/check_duplicates/?$'), 'clients_view'),
+    (re.compile(r'^/api/clients/\d+/comment/?$'), 'clients_edit'),
+    (re.compile(r'^/api/clients/\d+/comment_history/?$'), 'clients_view'),
+]
+
 
 # Права, которые подразумевают право на просмотр своего раздела:
 # нельзя управлять тем, чего сотрудник не видит в интерфейсе.
@@ -336,6 +343,11 @@ def required_permission(method: str, path: str):
 
     # Под-действия заявок: у назначения, подтверждения и правки разные права
     for pattern, perm in ORDER_ACTION_RULES:
+        if pattern.match(path):
+            return perm
+
+    # Под-действия клиентов: комментарий, история, проверка дублей
+    for pattern, perm in CLIENT_ACTION_RULES:
         if pattern.match(path):
             return perm
 

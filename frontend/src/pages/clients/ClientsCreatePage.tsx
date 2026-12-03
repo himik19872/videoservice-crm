@@ -1,17 +1,22 @@
 import React, { useState, useEffect } from 'react';
-import { Form, Input, Button, Select, Typography, Card, message, Checkbox, Row, Col } from 'antd';
+import { Form, Input, Button, Select, Typography, Card, message, Checkbox, Row, Col, Modal, Table, Tag, Space, Alert } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import api from '../../services/api';
 import InnSuggest from '../../components/InnSuggest';
 import type { ClientFormValues } from '../../types';
 
-const { Title } = Typography;
+const { Title, Text } = Typography;
 
 const ClientsCreatePage: React.FC = () => {
   const navigate = useNavigate();
   const [loading, setLoading] = useState(false);
   const [regions, setRegions] = useState([]);
   const [form] = Form.useForm();
+  // Проверка дублей
+  const [dupModal, setDupModal] = useState(false);
+  const [duplicates, setDuplicates] = useState<any[]>([]);
+  const [pendingValues, setPendingValues] = useState<any>(null);
+  const [updatingId, setUpdatingId] = useState<number | null>(null);
 
   useEffect(() => {
     fetchRegions();
@@ -39,14 +44,60 @@ const ClientsCreatePage: React.FC = () => {
     message.success(company.short_name || company.name);
   };
 
+  const createClient = async (values: any) => {
+    await api.post('/clients/', values);
+    message.success('Клиент создан успешно');
+    navigate('/clients');
+  };
+
   const onFinish = async (values: ClientFormValues) => {
     setLoading(true);
     try {
-      const response = await api.post('/clients/', values);
-      message.success('Клиент создан успешно');
-      navigate('/clients');
-    } catch (error) {
-      message.error('Ошибка создания клиента');
+      // Проверяем, нет ли уже такого клиента (ФИО / телефон / адрес)
+      const check = await api.post('/clients/check_duplicates/', {
+        name: (values as any).full_name,
+        phone: (values as any).phone,
+        address: (values as any).address,
+      });
+      const found = check.data?.duplicates || [];
+      if (found.length > 0) {
+        setPendingValues(values);
+        setDuplicates(found);
+        setDupModal(true);
+        return;
+      }
+      await createClient(values);
+    } catch (error: any) {
+      message.error(error?.response?.data?.error || 'Ошибка создания клиента');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  /** Обновить существующего клиента данными из формы */
+  const updateExisting = async (dupId: number) => {
+    if (!pendingValues) return;
+    setUpdatingId(dupId);
+    try {
+      await api.patch(`/clients/${dupId}/`, pendingValues);
+      message.success('Данные существующего клиента обновлены');
+      setDupModal(false);
+      navigate(`/clients/${dupId}`);
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || 'Не удалось обновить клиента');
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  /** Создать нового клиента, несмотря на похожего */
+  const createAnyway = async () => {
+    if (!pendingValues) return;
+    setLoading(true);
+    try {
+      await createClient(pendingValues);
+    } catch (error: any) {
+      message.error(error?.response?.data?.error || 'Ошибка создания клиента');
     } finally {
       setLoading(false);
     }
@@ -156,6 +207,81 @@ const ClientsCreatePage: React.FC = () => {
           </Button>
         </Form.Item>
       </Form>
+
+      {/* Модалка проверки дублей */}
+      <Modal
+        title="⚠️ Похожий клиент уже есть в базе"
+        open={dupModal}
+        onCancel={() => setDupModal(false)}
+        width={860}
+        footer={[
+          <Button key="cancel" onClick={() => setDupModal(false)}>
+            Отменить создание
+          </Button>,
+          <Button key="create" type="primary" danger loading={loading} onClick={createAnyway}>
+            Всё равно создать нового
+          </Button>,
+        ]}
+      >
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="Проверьте совпадения ниже"
+          description={
+            <span style={{ fontSize: 13 }}>
+              Если это тот же человек — нажмите «Обновить этого клиента»: данные из формы
+              (телефон, адрес, e-mail, примечания) обновятся у существующей карточки,
+              дубль не появится.
+            </span>
+          }
+        />
+        <Table
+          dataSource={duplicates}
+          rowKey="id"
+          size="small"
+          pagination={false}
+          columns={[
+            {
+              title: 'ФИО', dataIndex: 'name', key: 'name',
+              render: (v: string, r: any) => (
+                <span>
+                  <Text strong>{v}</Text>
+                  <div style={{ fontSize: 11, color: '#8c8c8c' }}>ID {r.id}</div>
+                </span>
+              ),
+            },
+            { title: 'Телефон', dataIndex: 'phone', key: 'phone', width: 140 },
+            {
+              title: 'Адрес', dataIndex: 'address', key: 'address',
+              render: (v: string) => <span style={{ fontSize: 12 }}>{v || '—'}</span>,
+            },
+            { title: 'Лицевой счёт', dataIndex: 'personal_account_number', key: 'pan', width: 130 },
+            {
+              title: 'Совпадение', dataIndex: 'reasons', key: 'reasons', width: 170,
+              render: (v: string[]) => (v || []).map(r => <Tag color="orange" key={r}>{r}</Tag>),
+            },
+            {
+              title: '', key: 'actions', width: 200,
+              render: (_: any, r: any) => (
+                <Space>
+                  <Button
+                    size="small"
+                    type="primary"
+                    loading={updatingId === r.id}
+                    onClick={() => updateExisting(r.id)}
+                  >
+                    Обновить этого
+                  </Button>
+                  <Button size="small" onClick={() => navigate(`/clients/${r.id}`)}>
+                    Открыть
+                  </Button>
+                </Space>
+              ),
+            },
+          ]}
+        />
+      </Modal>
     </Card>
   );
 };

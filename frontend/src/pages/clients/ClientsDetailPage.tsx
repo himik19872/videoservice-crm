@@ -3,6 +3,8 @@ import { Typography, Card, Descriptions, Tag, Space, Button, Divider, Tabs, Tabl
 import { ArrowLeftOutlined, EditOutlined, PlusOutlined, DollarOutlined, HomeOutlined, ApartmentOutlined, CalculatorOutlined } from '@ant-design/icons';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import api from '../../services/api';
+import { can } from '../../utils/access';
+import { useAuth } from '../../contexts/AuthContext';
 import type { Client, Order, ErcBillingRecord, ManagementCompany, Tariff, PaymentRecord } from '../../types';
 
 const { Title, Text } = Typography;
@@ -28,6 +30,14 @@ const contractTypeColors: Record<string, string> = {
 const ClientsDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const canEditComment = can(user, 'clients_edit');
+  const [commentModal, setCommentModal] = useState(false);
+  const [commentText, setCommentText] = useState('');
+  const [savingComment, setSavingComment] = useState(false);
+  const [historyModal, setHistoryModal] = useState(false);
+  const [historyRows, setHistoryRows] = useState<any[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [client, setClient] = useState<Client | null>(null);
   const [loading, setLoading] = useState(true);
   const [orders, setOrders] = useState<Order[]>([]);
@@ -66,6 +76,41 @@ const ClientsDetailPage: React.FC = () => {
       const response = await api.get('/orders/', { params: { client: id } });
       setOrders(response.data.results || response.data);
     } catch (error) { console.error('Ошибка загрузки заявок:', error); }
+  };
+
+  // ── Комментарий по клиенту ───────────────────────────────────────
+  const openCommentModal = () => {
+    setCommentText(client?.comment || '');
+    setCommentModal(true);
+  };
+
+  const handleSaveComment = async () => {
+    if (!client) return;
+    setSavingComment(true);
+    try {
+      await api.post(`/clients/${client.id}/comment/`, { comment: commentText });
+      setClient({ ...client, comment: commentText } as Client);
+      setCommentModal(false);
+      message.success('Комментарий сохранён');
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || 'Не удалось сохранить комментарий');
+    } finally {
+      setSavingComment(false);
+    }
+  };
+
+  const openHistoryModal = async () => {
+    if (!client) return;
+    setHistoryModal(true);
+    setHistoryLoading(true);
+    try {
+      const res = await api.get(`/clients/${client.id}/comment_history/`);
+      setHistoryRows(res.data || []);
+    } catch {
+      setHistoryRows([]);
+    } finally {
+      setHistoryLoading(false);
+    }
   };
 
   const fetchErcPayments = async () => {
@@ -244,6 +289,26 @@ const ClientsDetailPage: React.FC = () => {
         {client.notes && <><Divider /><Text type="secondary">{client.notes}</Text></>}
       </Card>
 
+      {/* Комментарий по клиенту — ведут диспетчеры и сотрудники с правом clients_edit */}
+      <Card
+        style={{ marginTop: 16 }}
+        title="💬 Комментарий по клиенту"
+        extra={
+          <Space>
+            <Button size="small" onClick={openHistoryModal}>История изменений</Button>
+            {canEditComment && (
+              <Button size="small" type="primary" icon={<EditOutlined />} onClick={openCommentModal}>
+                Редактировать
+              </Button>
+            )}
+          </Space>
+        }
+      >
+        {client.comment
+          ? <Text style={{ whiteSpace: 'pre-wrap', fontSize: 14 }}>{client.comment}</Text>
+          : <Text type="secondary">Комментария пока нет. Здесь можно записать особенности объекта, договорённости с жильцом, историю обращений.</Text>}
+      </Card>
+
       {/* Платежи ЕРЦ */}
       {client.personal_account_number && (
         <Card title="📊 История платежей ЕРЦ" style={{ marginTop: 16 }}>
@@ -346,6 +411,69 @@ const ClientsDetailPage: React.FC = () => {
           <Form.Item name="notes" label="Примечания"><Input.TextArea rows={3} /></Form.Item>
           <Button type="primary" htmlType="submit">Сохранить</Button>
         </Form>
+      </Modal>
+
+      {/* Модалка редактирования комментария */}
+      <Modal
+        title="💬 Комментарий по клиенту"
+        open={commentModal}
+        onOk={handleSaveComment}
+        confirmLoading={savingComment}
+        onCancel={() => setCommentModal(false)}
+        okText="Сохранить"
+        cancelText="Отмена"
+        width={640}
+      >
+        <Input.TextArea
+          rows={6}
+          value={commentText}
+          onChange={e => setCommentText(e.target.value)}
+          placeholder="Особенности объекта, договорённости с жильцом, история обращений…"
+          maxLength={5000}
+          showCount
+        />
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          Изменение сохраняется в истории: будет видно, кто и когда редактировал.
+        </Text>
+      </Modal>
+
+      {/* Модалка истории комментария */}
+      <Modal
+        title="🕓 История комментария"
+        open={historyModal}
+        footer={null}
+        onCancel={() => setHistoryModal(false)}
+        width={760}
+      >
+        {historyLoading ? <Spin /> : historyRows.length === 0 ? (
+          <Empty description="Изменений пока не было" />
+        ) : (
+          <Table
+            dataSource={historyRows}
+            rowKey="id"
+            size="small"
+            pagination={{ pageSize: 10, size: 'small' }}
+            columns={[
+              {
+                title: 'Когда', dataIndex: 'created_at', width: 150,
+                render: (v: string) => new Date(v).toLocaleString('ru-RU'),
+              },
+              { title: 'Сотрудник', dataIndex: 'changed_by_name', width: 190 },
+              {
+                title: 'Было', dataIndex: 'old_text',
+                render: (v: string) => (
+                  <Text type="secondary" style={{ fontSize: 12, whiteSpace: 'pre-wrap' }}>{v || '—'}</Text>
+                ),
+              },
+              {
+                title: 'Стало', dataIndex: 'new_text',
+                render: (v: string) => (
+                  <Text style={{ fontSize: 12, whiteSpace: 'pre-wrap' }}>{v || '—'}</Text>
+                ),
+              },
+            ]}
+          />
+        )}
       </Modal>
     </div>
   );
