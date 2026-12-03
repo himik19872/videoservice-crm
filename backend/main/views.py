@@ -1384,17 +1384,20 @@ class OrderViewSet(viewsets.ModelViewSet):
         new_status = request.data.get('status', instance.status)
         user = request.user
 
-        # Мастер не может подтверждать заявку — только диспетчер/админ
-        if new_status == 'confirmed' and not user.is_staff:
+        from .permissions import effective_permissions, is_executor
+        has_confirm = 'orders_confirm' in effective_permissions(user)
+
+        # Подтверждать заявку может любой сотрудник с правом «Подтверждение заявок»
+        if new_status == 'confirmed' and not has_confirm:
             return Response(
-                {'error': 'Только диспетчер или администратор может подтвердить выполнение заявки'},
+                {'error': 'Нет права «Подтверждение заявок». Обратитесь к администратору.'},
                 status=status.HTTP_403_FORBIDDEN
             )
 
-        # Мастер не может редактировать выполненную заявку
-        if instance.status == 'completed' and not user.is_staff:
+        # Исполнитель не может редактировать выполненную заявку до подтверждения
+        if instance.status == 'completed' and is_executor(user) and not has_confirm:
             return Response(
-                {'error': 'Выполненная заявка недоступна для редактирования. Ожидайте подтверждения диспетчера.'},
+                {'error': 'Выполненная заявка недоступна для редактирования. Ожидайте подтверждения.'},
                 status=status.HTTP_403_FORBIDDEN
             )
 
@@ -1426,7 +1429,8 @@ class OrderViewSet(viewsets.ModelViewSet):
                     )
                 # Регламент: просроченную заявку мастер закрывает только с причиной
                 late_reason = (request.data.get('late_reason') or '').strip()
-                if not late_reason and not user.is_staff:
+                from .permissions import is_executor as _is_executor
+                if not late_reason and _is_executor(user):
                     try:
                         from . import sla as sla_module
                         due = sla_module.ensure_due_at(instance)
@@ -1705,7 +1709,8 @@ tr:nth-child(even) {{ background: #f9f9f9; }}
         """Календарь: заявки с датой scheduled_at"""
         user = request.user
         qs = Order.objects.filter(scheduled_at__isnull=False).exclude(status__in=['cancelled', 'confirmed'])
-        if not user.is_staff:
+        from .permissions import user_has
+        if not user_has(user, 'orders_view_all'):
             try:
                 master = user.master_profile
                 qs = qs.filter(master=master)
@@ -2223,10 +2228,11 @@ tr:nth-child(even) {{ background: #f9f9f9; }}
 
     @action(detail=True, methods=['post'])
     def confirm(self, request, pk=None):
-        """Диспетчер/админ подтверждает выполнение заявки"""
+        """Сотрудник с правом «Подтверждение заявок» подтверждает выполнение"""
         order = self.get_object()
-        if not request.user.is_staff:
-            return Response({'error': 'Только диспетчер или администратор может подтвердить заявку'}, status=403)
+        from .permissions import effective_permissions
+        if 'orders_confirm' not in effective_permissions(request.user):
+            return Response({'error': 'Нет права «Подтверждение заявок». Обратитесь к администратору.'}, status=403)
 
         if order.status != 'completed':
             return Response({'error': 'Подтвердить можно только выполненную заявку'}, status=400)
@@ -2296,10 +2302,11 @@ tr:nth-child(even) {{ background: #f9f9f9; }}
 
     @action(detail=True, methods=['post'])
     def rework(self, request, pk=None):
-        """Диспетчер/админ возвращает заявку в работу (клиент недоволен)"""
+        """Сотрудник с правом «Подтверждение заявок» возвращает заявку в работу"""
         order = self.get_object()
-        if not request.user.is_staff:
-            return Response({'error': 'Только диспетчер или администратор может вернуть заявку'}, status=403)
+        from .permissions import effective_permissions
+        if 'orders_confirm' not in effective_permissions(request.user):
+            return Response({'error': 'Нет права «Подтверждение заявок». Обратитесь к администратору.'}, status=403)
 
         if order.status != 'completed':
             return Response({'error': 'Вернуть можно только выполненную заявку'}, status=400)
@@ -2426,9 +2433,10 @@ class ReportViewSet(viewsets.ModelViewSet):
         queryset = Report.objects.all()
         user = self.request.user
 
-        # Администратор и диспетчер видят все отчёты, мастер — только свои
+        # Все отчёты видят те, кто не исполнитель; мастер — только свои
         if user.is_authenticated:
-            if user.is_staff:
+            from .permissions import is_executor as _is_executor
+            if not _is_executor(user):
                 return queryset
             return queryset.filter(created_by=user)
 
@@ -4043,6 +4051,55 @@ class UserProfileViewSet(viewsets.ModelViewSet):
         profile.save(update_fields=['photo'])
         return Response({'ok': True, 'photo': profile.photo.url})
 
+    @action(detail=False, methods=['get'], url_path='me/permissions')
+    def my_permissions(self, request):
+        """Фактические права текущего сотрудника: роль + персональные + подразумеваемые."""
+        from .permissions import effective_permissions
+        return Response({
+            'role': getattr(getattr(request.user, 'profile', None), 'role', None),
+            'permissions': sorted(effective_permissions(request.user)),
+        })
+
+    @action(detail=True, methods=['get'], url_path='effective_permissions')
+    def effective_permissions_list(self, request, pk=None):
+        """Диагностика: какие права реально действуют у сотрудника и почему."""
+        from .permissions import ROLE_PERMISSIONS, effective_permissions, IMPLIED_PERMISSIONS
+        profile = self.get_object()
+        role = profile.role
+        base = set(ROLE_PERMISSIONS.get(role, frozenset()))
+        custom = dict(profile.permissions or {})
+        effective = set(effective_permissions(profile.user))
+        added = sorted(p for p, v in custom.items() if v is True or v == 'true')
+        removed = sorted(p for p, v in custom.items() if v is False or v == 'false')
+        return Response({
+            'user_id': profile.user_id,
+            'username': profile.user.username,
+            'full_name': profile.user.get_full_name(),
+            'role': role,
+            'is_staff': profile.user.is_staff,
+            'base_permissions': sorted(base),
+            'custom_added': added,
+            'custom_removed': removed,
+            'implied': {k: v for k, v in IMPLIED_PERMISSIONS.items()},
+            'effective': sorted(effective),
+        })
+
+    @action(detail=True, methods=['post'], url_path='verify_permission')
+    def verify_permission(self, request, pk=None):
+        """Диагностика: может ли сотрудник выполнить конкретное действие."""
+        from .permissions import effective_permissions
+        profile = self.get_object()
+        perm = (request.data.get('permission') or '').strip()
+        if not perm:
+            return Response({'error': 'Укажите permission'}, status=400)
+        effective = effective_permissions(profile.user)
+        return Response({
+            'permission': perm,
+            'allowed': perm in effective,
+            'role': profile.role,
+            'effective': sorted(effective),
+        })
+
     @action(detail=False, methods=['get'])
     def dispatcher_stats(self, request):
         dps = UserProfile.objects.filter(role='dispatcher')
@@ -4063,8 +4120,8 @@ class UserProfileViewSet(viewsets.ModelViewSet):
         import secrets
 
         user = request.user
-        role = getattr(getattr(user, 'profile', None), 'role', None)
-        if not (user.is_staff or role == 'admin'):
+        from .permissions import is_admin as _is_admin
+        if not _is_admin(user):
             return Response({'error': 'Только администратор может сбросить пароль'}, status=403)
 
         profile = self.get_object()
@@ -4102,9 +4159,9 @@ class UserProfileViewSet(viewsets.ModelViewSet):
         from .telegram_service import send_notification_to_user
 
         user = request.user
-        role = getattr(getattr(user, 'profile', None), 'role', None)
-        if not (user.is_staff or role == 'admin'):
-            return Response({'error': 'Только администратор может отправлять тест'}, status=403)
+        from .permissions import user_has
+        if not user_has(user, 'users_manage'):
+            return Response({'error': 'Нет права управления сотрудниками'}, status=403)
 
         profile = self.get_object()
         target = profile.user
@@ -4957,12 +5014,8 @@ class IssueOrderViewSet(viewsets.ModelViewSet):
 
         user = request.user
         is_owner = bool(issue_order.master and issue_order.master.user_id == user.id)
-        try:
-            role = user.profile.role
-        except Exception:
-            role = ''
-        is_staff_role = user.is_staff or role in ('admin', 'dispatcher', 'warehouse', 'clerk')
-        if not (is_owner or is_staff_role):
+        from .permissions import user_has
+        if not (is_owner or user_has(user, 'inventory_manage')):
             return Response({'error': 'Нет прав подтверждать этот ордер'}, status=403)
 
         data = {}

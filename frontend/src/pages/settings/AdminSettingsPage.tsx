@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Typography, Card, Tabs, Table, Button, Form, Input, Select, Switch, message, Popconfirm, Space, Tag, Modal, InputNumber, Divider, Checkbox, Avatar } from 'antd';
-import { EditOutlined, DeleteOutlined, PlusOutlined, SaveOutlined, DatabaseOutlined, CameraOutlined, UserOutlined, CloudUploadOutlined, QrcodeOutlined, ReloadOutlined, KeyOutlined, BellOutlined } from '@ant-design/icons';
+import { EditOutlined, DeleteOutlined, PlusOutlined, SaveOutlined, DatabaseOutlined, CameraOutlined, UserOutlined, CloudUploadOutlined, QrcodeOutlined, ReloadOutlined, KeyOutlined, BellOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
 import { QRCodeSVG } from 'qrcode.react';
 import api from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
@@ -224,6 +224,12 @@ const roleColors: Record<string, string> = {
 };
 const roleLabels: Record<string, string> = Object.fromEntries(ROLE_OPTIONS.map(o => [o.value, o.label]));
 
+/** Человекочитаемое имя права (для диагностики) */
+const PERM_LABELS: Record<string, string> = Object.fromEntries(
+  PERMISSION_GROUPS.flatMap((g: any) => g.permissions.map((p: any) => [p.key, p.label]))
+);
+const permLabel = (key: string) => PERM_LABELS[key] || key;
+
 /** Где сотруднику разрешено работать */
 const ACCESS_OPTIONS = [
   { value: 'both', label: '🌐📱 Веб-интерфейс + мобильное приложение' },
@@ -245,6 +251,24 @@ const AdminSettingsPage: React.FC = () => {
   const [qrUser, setQrUser] = useState<any>(null);
   const [pushResult, setPushResult] = useState<any>(null);
   const [pushLoading, setPushLoading] = useState(false);
+  // Диагностика фактических прав сотрудника
+  const [permUser, setPermUser] = useState<any>(null);
+  const [permData, setPermData] = useState<any>(null);
+  const [permLoading, setPermLoading] = useState(false);
+
+  const openPermCheck = async (r: any) => {
+    setPermUser(r);
+    setPermData(null);
+    setPermLoading(true);
+    try {
+      const res = await api.get(`/users/${r.id}/effective_permissions/`);
+      setPermData(res.data);
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || 'Не удалось получить права');
+    } finally {
+      setPermLoading(false);
+    }
+  };
 
   // Telegram-привязка
   const [tgLinks, setTgLinks] = useState<Record<number, any>>({});
@@ -536,6 +560,8 @@ const AdminSettingsPage: React.FC = () => {
     { title: 'Активен', dataIndex: 'is_active', key: 'act', width: 70, render: (a: boolean) => <Tag color={a ? 'green' : 'red'}>{a ? 'Да' : 'Нет'}</Tag> },
     { title: '', key: 'act2', width: 150, render: (_: any, r: any) => (
       <Space size={4}>
+        <Button size="small" icon={<SafetyCertificateOutlined />} title="Проверить фактические права"
+          onClick={() => openPermCheck(r)} />
         <Button size="small" icon={<QrcodeOutlined />} title="QR-код для мобильного приложения" onClick={() => setQrUser(r)} />
         <Button size="small" icon={<BellOutlined />} title="Отправить тестовое уведомление"
           loading={pushLoading} onClick={() => handleTestPush(r)} />
@@ -820,6 +846,59 @@ const AdminSettingsPage: React.FC = () => {
                 Генерация пароля и QR с автовходом доступна только администратору.
               </p>
             )}
+          </div>
+        )}
+      </Modal>
+
+      {/* Диагностика фактических прав */}
+      <Modal
+        title={`🛡 Права сотрудника: ${permUser ? `${permUser.first_name || ''} ${permUser.last_name || ''}`.trim() || permUser.username : ''}`}
+        open={!!permUser}
+        onCancel={() => { setPermUser(null); setPermData(null); }}
+        footer={<Button onClick={() => { setPermUser(null); setPermData(null); }}>Закрыть</Button>}
+        width={780}
+      >
+        {permLoading ? <div style={{ textAlign: 'center', padding: 30 }}>Загрузка…</div> : permData && (
+          <div>
+            <p style={{ marginBottom: 12 }}>
+              Роль: <Tag color="blue">{roleLabels[permData.role] || permData.role}</Tag>
+              <Tag color={permData.is_staff ? 'green' : 'default'}>
+                флаг is_staff: {permData.is_staff ? 'да' : 'нет'}
+              </Tag>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                Флаг is_staff больше не влияет на права — важны только права ниже.
+              </Text>
+            </p>
+
+            <Divider style={{ margin: '8px 0' }}>Что реально действует ({permData.effective.length})</Divider>
+            <Space size={[4, 4]} wrap>
+              {permData.effective.map((p: string) => (
+                <Tag key={p} color="geekblue">{permLabel(p)}</Tag>
+              ))}
+            </Space>
+
+            {permData.custom_added?.length > 0 && (
+              <>
+                <Divider style={{ margin: '12px 0 8px' }}>Выдано персонально (+{permData.custom_added.length})</Divider>
+                <Space size={[4, 4]} wrap>
+                  {permData.custom_added.map((p: string) => <Tag key={p} color="green">{permLabel(p)}</Tag>)}
+                </Space>
+              </>
+            )}
+
+            {permData.custom_removed?.length > 0 && (
+              <>
+                <Divider style={{ margin: '12px 0 8px' }}>Снято персонально (-{permData.custom_removed.length})</Divider>
+                <Space size={[4, 4]} wrap>
+                  {permData.custom_removed.map((p: string) => <Tag key={p} color="red">{permLabel(p)}</Tag>)}
+                </Space>
+              </>
+            )}
+
+            <Divider style={{ margin: '12px 0 8px' }}>Базовые права роли ({permData.base_permissions?.length || 0})</Divider>
+            <Space size={[4, 4]} wrap>
+              {(permData.base_permissions || []).map((p: string) => <Tag key={p}>{permLabel(p)}</Tag>)}
+            </Space>
           </div>
         )}
       </Modal>

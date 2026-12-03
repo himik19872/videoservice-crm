@@ -244,6 +244,13 @@ CLIENT_ACTION_RULES = [
     (re.compile(r'^/api/clients/\d+/comment_history/?$'), 'clients_view'),
 ]
 
+# Диагностика прав: свои права может смотреть любой, чужие — только
+# сотрудник с правом управления сотрудниками
+USER_ACTION_RULES = [
+    (re.compile(r'^/api/users/me/permissions/?$'), None),
+    (re.compile(r'^/api/users/\d+/(effective_permissions|verify_permission)/?$'), 'users_manage'),
+]
+
 
 # Права, которые подразумевают право на просмотр своего раздела:
 # нельзя управлять тем, чего сотрудник не видит в интерфейсе.
@@ -311,6 +318,24 @@ def is_executor(user) -> bool:
     return getattr(profile, 'role', '') in EXECUTOR_ROLES
 
 
+def user_has(user, permission: str) -> bool:
+    """Есть ли у сотрудника право. Единая точка проверки во вьюхах.
+    Никогда не используйте user.is_staff для проверки прав: этот флаг
+    не отражает выданные в интерфейсе права (частые ложные отказы)."""
+    if not getattr(user, 'is_authenticated', False):
+        return False
+    return permission in effective_permissions(user)
+
+
+def is_admin(user) -> bool:
+    """Администратор системы (полный доступ)."""
+    if not getattr(user, 'is_authenticated', False):
+        return False
+    if getattr(user, 'is_superuser', False):
+        return True
+    return getattr(getattr(user, 'profile', None), 'role', '') in ('admin', 'general_director')
+
+
 def region_scope(user):
     """
     Район, которым ограничена видимость данных.
@@ -349,6 +374,11 @@ def required_permission(method: str, path: str):
 
     # Под-действия клиентов: комментарий, история, проверка дублей
     for pattern, perm in CLIENT_ACTION_RULES:
+        if pattern.match(path):
+            return perm
+
+    # Диагностика прав сотрудников
+    for pattern, perm in USER_ACTION_RULES:
         if pattern.match(path):
             return perm
 
