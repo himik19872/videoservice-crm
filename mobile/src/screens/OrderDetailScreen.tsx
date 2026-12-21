@@ -43,6 +43,10 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   const { theme, isDark } = useTheme();
   const { isOnline, addPendingAction } = useOffline();
   const { user } = useAuth();
+  // Отменять заявки могут диспетчер, инженерная служба и руководство.
+  // Мастер/монтажник — НЕТ (только через диспетчера).
+  const userRole = String((user as any)?.profile?.role || (user as any)?.role || '');
+  const canCancelOrder = !['master', 'installer'].includes(userRole);
   const [order, setOrder] = useState<Order | null>(null);
   const [loading, setLoading] = useState(true);
   // Другие заявки по этому же дому
@@ -66,6 +70,13 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   const [requireLateReason, setRequireLateReason] = useState(false);
   const [lateReasonText, setLateReasonText] = useState('');
 
+  // Оплата при закрытии платной заявки
+  const [payModal, setPayModal] = useState(false);
+  const [payAmount, setPayAmount] = useState('');
+  const [payMethod, setPayMethod] = useState('cash');
+  const [payBusy, setPayBusy] = useState(false);
+  const [pendingComplete, setPendingComplete] = useState<{ notes: string; lateReason: string } | null>(null);
+
   // Состояние для модалки «Отчитаться об использовании материалов»
   const [usageModal, setUsageModal] = useState<any>(null); // io
   const [usageItems, setUsageItems] = useState<Record<number, { used: number; returned: number; returnType: string; oldReturned: boolean; serials: string }>>({});
@@ -81,6 +92,13 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   const [serialModal, setSerialModal] = useState<{ debtId: number; desc: string; oldSerial: string } | null>(null);
   const [serialInput, setSerialInput] = useState('');
   const [zipPrice, setZipPrice] = useState('');
+
+  // Перенос заявки на другую дату
+  const [postponeModal, setPostponeModal] = useState(false);
+  const [postponeDate, setPostponeDate] = useState('');
+  const [postponeTime, setPostponeTime] = useState('10:00');
+  const [postponeReason, setPostponeReason] = useState('');
+  const [postponing, setPostponing] = useState(false);
 
   useEffect(() => {
     fetchOrder();
@@ -302,15 +320,37 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   const uploadMedia = async (uri: string, fileType: string) => {
     const formData = new FormData();
     const ext = uri.split('.').pop() || 'jpg';
-    formData.append('file', { uri, name: `media.${ext}`, type: fileType === 'image' ? 'image/jpeg' : 'video/mp4' } as any);
+    const mime = fileType === 'video' ? 'video/mp4' : 'image/jpeg';
+    const name = fileType === 'act' ? `act.${ext}` : `media.${ext}`;
+    formData.append('file', { uri, name, type: mime } as any);
     formData.append('order_id', String(id));
     formData.append('file_type', fileType);
     try {
       await api.post('/order-media/upload/', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
-      Alert.alert('Готово', fileType === 'image' ? 'Фото загружено' : 'Видео загружено');
+      Alert.alert('Готово',
+        fileType === 'act' ? 'Фото акта загружено'
+          : fileType === 'image' ? 'Фото загружено' : 'Видео загружено');
       fetchMedia();
+      fetchOrder();
     } catch (e: any) {
       Alert.alert('Ошибка', e?.response?.data?.error || 'Не удалось загрузить');
+    }
+  };
+
+  // Фото подписанного акта выполненных работ
+  const uploadAct = async (fromCamera: boolean) => {
+    try {
+      if (fromCamera) {
+        const { status } = await ImagePicker.requestCameraPermissionsAsync();
+        if (status !== 'granted') { Alert.alert('Нет доступа к камере'); return; }
+        const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.8 });
+        if (!result.canceled) await uploadMedia(result.assets[0].uri, 'act');
+      } else {
+        const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.8 });
+        if (!result.canceled) await uploadMedia(result.assets[0].uri, 'act');
+      }
+    } catch (e) {
+      Alert.alert('Ошибка', 'Не удалось открыть камеру/галерею');
     }
   };
 
@@ -321,6 +361,19 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
   };
 
   const changeStatus = async (status: string, notes = '') => {
+    // Нужен акт выполненных работ — без фото акта закрыть нельзя
+    if (status === 'completed' && order?.act_required && !order?.has_act) {
+      Alert.alert(
+        '📄 Нужен акт выполненных работ',
+        'Сначала загрузите фото подписанного акта — без него заявку закрыть нельзя.',
+        [
+          { text: 'Позже', style: 'cancel' },
+          { text: '📷 Снять акт', onPress: () => uploadAct(true) },
+          { text: '🖼 Из галереи', onPress: () => uploadAct(false) },
+        ],
+      );
+      return;
+    }
     // Просроченную заявку нельзя закрыть без причины просрочки (регламент)
     if (status === 'completed' && order?.sla_state === 'overdue') {
       setPendingStatus(status);
@@ -342,9 +395,22 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
     await doChangeStatus(status, notes.trim());
   };
 
-  const doChangeStatus = async (status: string, notes: string, lateReason = '') => {
+  const doChangeStatus = async (status: string, notes: string, lateReason = '', skipPayment = false) => {
     if (!order) return;
     if (statusSavingRef.current) return; // не запускаем параллельные смены статуса
+
+    // Платная заявка: при закрытии нужно отметить, как клиент заплатил
+    if (
+      status === 'completed' && !skipPayment &&
+      order.cost != null && Number(order.cost) > 0 && !order.is_paid
+    ) {
+      setPendingComplete({ notes, lateReason });
+      setPayAmount(String(order.cost));
+      setPayMethod(order.payment_type === 'cashless' ? 'card' : 'cash');
+      setCommentModal(false);
+      setPayModal(true);
+      return;
+    }
 
     const prevStatus = order.status;
     statusSavingRef.current = true;
@@ -426,6 +492,111 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
     } finally {
       statusSavingRef.current = false;
       setUpdating(false);
+    }
+  };
+
+  const submitPaymentAndComplete = async () => {
+    if (!order) return;
+    const amt = parseFloat(payAmount.replace(',', '.'));
+    if (!amt || amt <= 0) {
+      Alert.alert('Ошибка', 'Введите корректную сумму оплаты');
+      return;
+    }
+    setPayBusy(true);
+    try {
+      await api.post('/payments/', {
+        order: order.id,
+        amount: amt,
+        payment_method: payMethod,
+      });
+    } catch (e: any) {
+      Alert.alert('Ошибка', e?.response?.data?.error || 'Не удалось сохранить оплату');
+      setPayBusy(false);
+      return;
+    }
+    setPayBusy(false);
+    setPayModal(false);
+    // Отмечаем, что оплата зафиксирована, чтобы не запрашивать её повторно
+    setOrder(prev => prev ? { ...prev, is_paid: true } : prev);
+    const p = pendingComplete;
+    setPendingComplete(null);
+    if (p) {
+      await doChangeStatus('completed', p.notes, p.lateReason, true);
+    }
+  };
+
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const fmtDate = (d: Date) => `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}.${d.getFullYear()}`;
+
+  const openPostponeModal = () => {
+    const base = order?.scheduled_at ? new Date(order.scheduled_at) : new Date();
+    // если плановая дата уже прошла — предлагаем завтра
+    const target = base.getTime() > Date.now() ? base : new Date(Date.now() + 24 * 60 * 60 * 1000);
+    setPostponeDate(fmtDate(target));
+    setPostponeTime(`${pad2(target.getHours())}:${pad2(target.getMinutes())}`);
+    setPostponeReason('');
+    setPostponeModal(true);
+  };
+
+  const setPostponePreset = (daysAhead: number) => {
+    const d = new Date();
+    d.setDate(d.getDate() + daysAhead);
+    setPostponeDate(fmtDate(d));
+  };
+
+  const handlePostpone = async () => {
+    if (!order) return;
+    const dm = postponeDate.trim().match(/^(\d{1,2})[.\-/](\d{1,2})[.\-/](\d{4})$/);
+    if (!dm) {
+      Alert.alert('Проверьте дату', 'Формат: ДД.ММ.ГГГГ');
+      return;
+    }
+    const tm = postponeTime.trim().match(/^(\d{1,2}):(\d{2})$/);
+    if (!tm) {
+      Alert.alert('Проверьте время', 'Формат: ЧЧ:ММ');
+      return;
+    }
+    const reason = postponeReason.trim();
+    if (!reason) {
+      Alert.alert('Нужна причина', 'Без причины перенести заявку нельзя');
+      return;
+    }
+    const dt = new Date(
+      Number(dm[3]), Number(dm[2]) - 1, Number(dm[1]),
+      Number(tm[1]), Number(tm[2]), 0, 0,
+    );
+    if (isNaN(dt.getTime())) {
+      Alert.alert('Неверная дата', 'Проверьте дату и время');
+      return;
+    }
+    if (dt.getTime() < Date.now() - 60000) {
+      Alert.alert('Дата в прошлом', 'Выберите будущую дату и время');
+      return;
+    }
+    const localIso = `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}T${pad2(dt.getHours())}:${pad2(dt.getMinutes())}:00`;
+
+    setPostponing(true);
+    try {
+      if (!isOnline) {
+        await addPendingAction({
+          method: 'POST',
+          url: `/orders/${id}/postpone/`,
+          body: { scheduled_at: localIso, reason },
+          description: `Перенос заявки ${order.number} на ${postponeDate} ${postponeTime}`,
+        });
+        setOrder(prev => prev ? { ...prev, scheduled_at: localIso, postpone_reason: reason } : prev);
+        setPostponeModal(false);
+        Alert.alert('Сохранено офлайн', 'Перенос отправится при восстановлении связи');
+        return;
+      }
+      const res = await api.post(`/orders/${id}/postpone/`, { scheduled_at: localIso, reason });
+      setOrder(res.data);
+      setPostponeModal(false);
+      Alert.alert('Готово', `Заявка перенесена на ${postponeDate} ${postponeTime}`);
+    } catch (error: any) {
+      Alert.alert('Ошибка', error?.response?.data?.error || 'Не удалось перенести заявку');
+    } finally {
+      setPostponing(false);
     }
   };
 
@@ -563,6 +734,27 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
       </View>
 
       <Text style={[styles.orderNum, { color: theme.text }]}>{order.number}</Text>
+      {order.order_source ? (
+        <View style={{
+          alignSelf: 'flex-start',
+          marginTop: 4,
+          paddingHorizontal: 8,
+          paddingVertical: 3,
+          borderRadius: 6,
+          backgroundColor: order.order_source === 'uk' ? '#f9f0ff'
+            : order.order_source === 'entrance' ? '#fff7e6' : '#e6f4ff',
+        }}>
+          <Text style={{
+            fontSize: 12,
+            fontWeight: '600',
+            color: order.order_source === 'uk' ? '#722ed1'
+              : order.order_source === 'entrance' ? '#ad4e00' : '#0958d9',
+          }}>
+            {order.order_source === 'uk' ? '🏢' : order.order_source === 'entrance' ? '🚪' : '🏠'}
+            {' '}Заявка: {order.order_source_display || '—'}
+          </Text>
+        </View>
+      ) : null}
       <Text style={[styles.client, { color: theme.text }]}>{order.client_info?.full_name || '—'}</Text>
       <Text style={[styles.phone, { color: theme.primary }]}>📞 {order.client_info?.phone || order.client?.phone || '—'}</Text>
       <TouchableOpacity onPress={openRoute}>
@@ -635,6 +827,79 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
 
       {order.description ? (
         <Text style={[styles.desc, { color: theme.text, backgroundColor: theme.inputBg }]}>{order.description}</Text>
+      ) : null}
+
+      {/* 📝 Договор: комментарий диспетчера видит мастер */}
+      {order.contract_required ? (
+        <View style={[styles.desc, { backgroundColor: isDark ? '#16233a' : '#e6f4ff', borderLeftWidth: 3, borderLeftColor: '#1677ff' }]}> 
+          <Text style={{ color: theme.text, fontWeight: '700', fontSize: 13 }}>📝 Нужно заключить договор</Text>
+          <Text style={{ color: theme.text, fontSize: 13, marginTop: 4 }}>
+            {order.contract_note || 'Комментарий по договору не указан'}
+          </Text>
+        </View>
+      ) : null}
+
+      {/* 📄 Акт выполненных работ: без фото акта заявку не закрыть */}
+      {order.act_required ? (
+        <View style={[styles.desc, {
+          backgroundColor: order.has_act ? (isDark ? '#132b18' : '#f6ffed') : (isDark ? '#33280f' : '#fffbe6'),
+          borderLeftWidth: 3,
+          borderLeftColor: order.has_act ? '#52c41a' : '#faad14',
+        }]}> 
+          <Text style={{ color: theme.text, fontWeight: '700', fontSize: 13 }}>
+            {order.has_act ? '📄 Акт выполненных работ загружен' : '📄 Нужно подписать акт выполненных работ'}
+          </Text>
+          {!order.has_act && (
+            <Text style={{ color: theme.textSecondary, fontSize: 12, marginTop: 2 }}>
+              Загрузите фото подписанного акта — без него нельзя закрыть заявку.
+            </Text>
+          )}
+          {(order.act_media || []).length > 0 && (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginTop: 6 }}>
+              {(order.act_media || []).map((m) => (
+                <Image
+                  key={m.id}
+                  source={{ uri: m.file.startsWith('http') ? m.file : `${api.defaults.baseURL?.replace('/api', '') || ''}${m.file}` }}
+                  style={{ width: 84, height: 108, borderRadius: 4, marginRight: 6, marginBottom: 6, backgroundColor: '#eee' }}
+                />
+              ))}
+            </View>
+          )}
+          {canAct && (
+            <View style={{ flexDirection: 'row', marginTop: 6 }}>
+              <TouchableOpacity
+                onPress={() => uploadAct(true)}
+                style={{ backgroundColor: '#1677ff', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 6, marginRight: 8 }}
+              >
+                <Text style={{ color: '#fff', fontSize: 12, fontWeight: '600' }}>📷 Снять акт</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => uploadAct(false)}
+                style={{ backgroundColor: theme.card, borderWidth: 1, borderColor: '#1677ff', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 6 }}
+              >
+                <Text style={{ color: '#1677ff', fontSize: 12, fontWeight: '600' }}>🖼 Из галереи</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+        </View>
+      ) : null}
+
+      {/* Плановая дата и перенос */}
+      {order.postpone_reason ? (
+        <View style={[styles.desc, { backgroundColor: isDark ? '#2b2b1a' : '#fffbe6', borderLeftWidth: 3, borderLeftColor: '#faad14' }]}>
+          <Text style={{ color: theme.text, fontWeight: '600', fontSize: 13 }}>
+            📅 Перенесена на {order.scheduled_at
+              ? new Date(order.scheduled_at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+              : '—'}
+          </Text>
+          <Text style={{ color: theme.textSecondary, fontSize: 12, marginTop: 2 }}>
+            Причина: {order.postpone_reason}{order.postponed_by_name ? ` (${order.postponed_by_name})` : ''}
+          </Text>
+        </View>
+      ) : order.scheduled_at ? (
+        <Text style={[styles.desc, { backgroundColor: theme.inputBg, color: theme.textSecondary }]}>
+          📅 Плановая дата: {new Date(order.scheduled_at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
+        </Text>
       ) : null}
 
       {/* Умный домофон: IP и коды */}
@@ -1182,10 +1447,22 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
               <Text style={styles.btnText}>▶️ Продолжить</Text>
             </TouchableOpacity>
           )}
-          <TouchableOpacity style={[styles.btn, { backgroundColor: '#ff4d4f' }]} onPress={() => changeStatus('cancelled')}>
-            <Text style={styles.btnText}>❌ Отменить</Text>
-          </TouchableOpacity>
+          {canCancelOrder && (
+            <TouchableOpacity style={[styles.btn, { backgroundColor: '#ff4d4f' }]} onPress={() => changeStatus('cancelled')}>
+              <Text style={styles.btnText}>❌ Отменить</Text>
+            </TouchableOpacity>
+          )}
         </View>
+      )}
+
+      {canAct && (
+        <TouchableOpacity
+          style={[styles.postponeBtn, { backgroundColor: theme.card, borderColor: theme.primary }]}
+          onPress={openPostponeModal}
+          disabled={updating}
+        >
+          <Text style={[styles.postponeBtnText, { color: theme.primary }]}>📅 Перенести на другую дату</Text>
+        </TouchableOpacity>
       )}
 
       {!canAct && (
@@ -1226,6 +1503,78 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
             <TouchableOpacity onPress={() => setSameAddressModal(false)} style={{ paddingTop: 10, alignItems: 'center' }}>
               <Text style={{ color: theme.primary, fontWeight: '600' }}>Закрыть</Text>
             </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Оплата при закрытии платной заявки */}
+      <Modal
+        visible={payModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => { setPayModal(false); setPendingComplete(null); }}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
+            <Text style={[styles.modalTitle, { color: theme.text }]}>💰 Оплата по заявке</Text>
+            <Text style={[styles.modalSubtitle, { color: theme.textSecondary }]}>
+              Заявка #{order?.number}: укажите, как клиент оплатил работу.
+              {payMethod === 'cash'
+                ? ' Наличные будут числиться у вас до сдачи кассиру.'
+                : ' Деньги на карте кассир подтвердит в CRM.'}
+            </Text>
+
+            <Text style={{ color: theme.textSecondary, fontWeight: '700', fontSize: 13, marginBottom: 4 }}>
+              Сумма оплаты
+            </Text>
+            <TextInput
+              style={[styles.modalInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+              keyboardType="numeric"
+              value={payAmount}
+              onChangeText={setPayAmount}
+              placeholder="0 ₽"
+              placeholderTextColor={theme.textTertiary}
+            />
+
+            <Text style={{ color: theme.textSecondary, fontWeight: '700', fontSize: 13, marginBottom: 6, marginTop: 12 }}>
+              Способ оплаты
+            </Text>
+            <View style={styles.presetRow}>
+              {[
+                { key: 'cash', label: '💰 Наличные' },
+                { key: 'card', label: '💳 Карта' },
+                { key: 'transfer', label: '🏦 Перевод' },
+                { key: 'online', label: '🌐 Онлайн' },
+              ].map(m => (
+                <TouchableOpacity
+                  key={m.key}
+                  style={[
+                    styles.presetChip,
+                    { backgroundColor: theme.chipBg, borderColor: theme.border },
+                    payMethod === m.key && { backgroundColor: theme.primary, borderColor: theme.primary },
+                  ]}
+                  onPress={() => setPayMethod(m.key)}
+                >
+                  <Text style={{ color: payMethod === m.key ? '#fff' : theme.text, fontSize: 13 }}>{m.label}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <View style={styles.modalButtons}>
+              <TouchableOpacity
+                style={[styles.modalBtn, { backgroundColor: theme.border }]}
+                onPress={() => { setPayModal(false); setPendingComplete(null); }}
+              >
+                <Text style={[styles.modalBtnText, { color: theme.text }]}>Отмена</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modalBtn, { backgroundColor: '#52c41a', opacity: payBusy ? 0.5 : 1 }]}
+                onPress={submitPaymentAndComplete}
+                disabled={payBusy}
+              >
+                <Text style={styles.modalBtnTextWhite}>{payBusy ? 'Сохранение...' : '✅ Сохранить и закрыть'}</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       </Modal>
@@ -1329,6 +1678,80 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
           </View>
         </View>
       </Modal>
+
+      {/* Перенос заявки на другую дату */}
+      <Modal
+        visible={postponeModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPostponeModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
+            <Text style={[styles.modalTitle, { color: theme.text }]}>📅 Перенести заявку</Text>
+            <Text style={[styles.modalSubtitle, { color: theme.textSecondary }]}>
+              Заявка #{order?.number}
+            </Text>
+
+            <View style={styles.presetRow}>
+              {[{ d: 0, t: 'Сегодня' }, { d: 1, t: 'Завтра' }, { d: 2, t: 'Послезавтра' }, { d: 7, t: '+ неделя' }].map(p => (
+                <TouchableOpacity
+                  key={p.t}
+                  style={[styles.presetChip, { borderColor: theme.border, backgroundColor: theme.chipBg }]}
+                  onPress={() => setPostponePreset(p.d)}
+                >
+                  <Text style={[styles.presetChipText, { color: theme.textSecondary }]}>{p.t}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <TextInput
+                style={[styles.modalInput, styles.dateInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+                placeholder="ДД.ММ.ГГГГ"
+                placeholderTextColor={theme.textTertiary}
+                keyboardType="numbers-and-punctuation"
+                value={postponeDate}
+                onChangeText={setPostponeDate}
+              />
+              <TextInput
+                style={[styles.modalInput, styles.dateInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+                placeholder="ЧЧ:ММ"
+                placeholderTextColor={theme.textTertiary}
+                value={postponeTime}
+                onChangeText={setPostponeTime}
+              />
+            </View>
+
+            <TextInput
+              style={[styles.modalInput, { backgroundColor: theme.inputBg, borderColor: theme.border, color: theme.text }]}
+              placeholder="Причина переноса (обязательно)"
+              placeholderTextColor={theme.textTertiary}
+              value={postponeReason}
+              onChangeText={setPostponeReason}
+              multiline
+              numberOfLines={3}
+              textAlignVertical="top"
+            />
+
+            <View style={styles.modalButtons}>
+              <TouchableOpacity
+                style={[styles.modalBtn, { backgroundColor: theme.border }]}
+                onPress={() => setPostponeModal(false)}
+              >
+                <Text style={[styles.modalBtnText, { color: theme.text }]}>Отмена</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modalBtn, { backgroundColor: theme.primary, opacity: postponeReason.trim() && !postponing ? 1 : 0.5 }]}
+                onPress={handlePostpone}
+                disabled={!postponeReason.trim() || postponing}
+              >
+                <Text style={styles.modalBtnTextWhite}>{postponing ? '⏳...' : '📅 Перенести'}</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -1393,6 +1816,12 @@ const styles = StyleSheet.create({
     minHeight: 100, marginBottom: 16,
   },
   modalButtons: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10 },
+  postponeBtn: { marginTop: 12, paddingVertical: 14, borderRadius: 10, borderWidth: 1.5, alignItems: 'center' },
+  postponeBtnText: { fontSize: 14, fontWeight: '700' },
+  presetRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 },
+  presetChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16, borderWidth: 1 },
+  presetChipText: { fontSize: 12 },
+  dateInput: { flex: 1, marginBottom: 12 },
   modalBtn: { paddingHorizontal: 20, paddingVertical: 10, borderRadius: 8 },
   modalBtnText: { fontSize: 14, fontWeight: '600' },
   modalBtnTextWhite: { color: '#fff', fontSize: 14, fontWeight: '700' },

@@ -33,6 +33,7 @@ const ProfileScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
   const [photoUrl, setPhotoUrl] = useState('');
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [cashDebts, setCashDebts] = useState<any>(null);
 
   const toAbsolute = async (path?: string) => {
     if (!path) return '';
@@ -46,6 +47,12 @@ const ProfileScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
       const res = await api.get('/users/me/');
       setProfile(res.data);
       setPhotoUrl(await toAbsolute(res.data?.profile?.photo));
+      if (res.data?.master_profile) {
+        try {
+          const cash = await api.get('/cash/my_debts/');
+          setCashDebts(cash.data);
+        } catch (e) { /* нет данных по кассе */ }
+      }
     } catch (e) {
       Alert.alert('Ошибка', 'Не удалось загрузить профиль');
     } finally {
@@ -154,6 +161,61 @@ const ProfileScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
           {uploading ? 'Загрузка фото…' : '📷 Изменить фото'}
         </Text>
       </TouchableOpacity>
+
+      {cashDebts && (cashDebts.count > 0 || (cashDebts.submitted || []).length > 0) && (
+        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+          <Text style={[styles.cardTitle, { color: theme.primary }]}>💵 Наличные к сдаче в кассу</Text>
+
+          {cashDebts.count > 0 ? (
+            <>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <Text style={{ color: theme.textSecondary, fontSize: 13 }}>Всего к сдаче:</Text>
+                <Text style={{ color: '#cf1322', fontWeight: '700', fontSize: 18 }}>
+                  {Number(cashDebts.total || 0).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₽
+                </Text>
+              </View>
+              {(cashDebts.pending || []).map((d: any) => (
+                <View key={d.id} style={[styles.row, { borderBottomColor: theme.border }]}>
+                  <Text style={[styles.rowLabel, { color: theme.textSecondary }]}>
+                    Заявка {d.order_number}
+                    {d.days_ago > 0 ? ` · ${d.days_ago} дн.` : ' · сегодня'}
+                  </Text>
+                  <Text style={[styles.rowValue, { color: '#cf1322', fontWeight: '700' }]}>
+                    {Number(d.amount || 0).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₽
+                  </Text>
+                </View>
+              ))}
+              <Text style={{ fontSize: 12, color: theme.textTertiary, marginTop: 8 }}>
+                Наличные находятся у вас до момента сдачи кассиру
+              </Text>
+            </>
+          ) : (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+              <Text style={{ color: '#52c41a', fontWeight: '700' }}>✅ Все наличные сданы</Text>
+            </View>
+          )}
+
+          {(cashDebts.submitted || []).length > 0 && (
+            <>
+              <Text style={{ color: theme.textSecondary, fontSize: 13, fontWeight: '700', marginTop: 12, marginBottom: 4 }}>
+                Сдано
+              </Text>
+              {(cashDebts.submitted || []).slice(0, 5).map((d: any) => (
+                <View key={d.id} style={[styles.row, { borderBottomColor: theme.border }]}>
+                  <Text style={[styles.rowLabel, { color: theme.textSecondary }]}>
+                    Заявка {d.order_number}
+                    {d.receipt_number ? ` · ${d.receipt_number}` : ''}
+                  </Text>
+                  <Text style={[styles.rowValue, { color: theme.success }]}>
+                    ✅ {Number(d.amount || 0).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₽
+                    {d.submitted_at_display ? ` · ${d.submitted_at_display}` : ''}
+                  </Text>
+                </View>
+              ))}
+            </>
+          )}
+        </View>
+      )}
 
       {canViewAllOrders(user) && (
         <TouchableOpacity

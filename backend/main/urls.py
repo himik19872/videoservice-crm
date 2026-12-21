@@ -47,6 +47,7 @@ from .asterisk_views import (
 from .max_views import MaxSettingsViewSet, max_webhook_view
 from .telegram_views import TelegramSettingsViewSet, telegram_webhook_view
 from .inventory_views import issue_zip_to_master, master_inventory
+from .cash_views import CashRegisterViewSet
 from .views import master_card  # noqa: E402
 
 router = DefaultRouter()
@@ -69,6 +70,7 @@ router.register(r'telegram-settings', TelegramSettingsViewSet, basename='telegra
 router.register(r'inventory', InventoryItemViewSet, basename='inventory')
 router.register(r'inventory-movements', InventoryMovementViewSet, basename='inventory-movements')
 router.register(r'payments', PaymentViewSet, basename='payments')
+router.register(r'cash', CashRegisterViewSet, basename='cash')
 router.register(r'master-salaries', MasterSalaryViewSet, basename='master-salaries')
 router.register(r'messages', MessageViewSet, basename='messages')
 router.register(r'legal-entities', LegalEntityViewSet, basename='legal-entities')

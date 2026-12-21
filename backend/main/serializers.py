@@ -1245,11 +1245,15 @@ class PaymentSerializer(serializers.ModelSerializer):
     payment_method_display = serializers.SerializerMethodField()
     order_number = serializers.SerializerMethodField()
     received_by_name = serializers.SerializerMethodField()
+    cashier_confirmed_by_name = serializers.SerializerMethodField()
+    master_name = serializers.SerializerMethodField()
+    client_name = serializers.SerializerMethodField()
 
     class Meta:
         model = Payment
         fields = '__all__'
-        read_only_fields = ['id', 'created_at']
+        read_only_fields = ['id', 'created_at', 'cashier_confirmed', 'cashier_confirmed_at',
+                            'cashier_confirmed_by', 'receipt']
 
     def get_payment_method_display(self, obj):
         return obj.get_payment_method_display()
@@ -1260,6 +1264,22 @@ class PaymentSerializer(serializers.ModelSerializer):
     def get_received_by_name(self, obj):
         if obj.received_by:
             return obj.received_by.get_full_name() or obj.received_by.username
+        return ''
+
+    def get_cashier_confirmed_by_name(self, obj):
+        if obj.cashier_confirmed_by:
+            return obj.cashier_confirmed_by.get_full_name() or obj.cashier_confirmed_by.username
+        return ''
+
+    def get_master_name(self, obj):
+        m = obj.collected_by_master
+        if m:
+            return m.user.get_full_name() or m.user.username
+        return ''
+
+    def get_client_name(self, obj):
+        if obj.order and obj.order.client:
+            return obj.order.client.name
         return ''
 
 

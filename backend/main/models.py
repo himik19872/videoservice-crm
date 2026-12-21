@@ -1608,6 +1608,14 @@ class Payment(models.Model):
     collected_by_master = models.ForeignKey('Master', on_delete=models.SET_NULL, null=True, blank=True, related_name='collected_payments', verbose_name=_('Мастер получил деньги'))
     collected_by_master_at = models.DateTimeField(null=True, blank=True, verbose_name=_('Дата получения денег мастером'))
     is_submitted_to_office = models.BooleanField(default=False, verbose_name=_('Сдано в офис'))
+    # Касса: подтверждение поступления денег кассиром
+    cashier_confirmed = models.BooleanField(default=False, verbose_name=_('Подтверждено кассиром'))
+    cashier_confirmed_at = models.DateTimeField(null=True, blank=True, verbose_name=_('Дата подтверждения кассиром'))
+    cashier_confirmed_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+                                             related_name='confirmed_payments',
+                                             verbose_name=_('Подтвердил кассир'))
+    receipt = models.ForeignKey('CashReceipt', on_delete=models.SET_NULL, null=True, blank=True,
+                                related_name='payments', verbose_name=_('Приходный ордер'))
     notes = models.TextField(blank=True, verbose_name=_('Примечания'))
     created_at = models.DateTimeField(auto_now_add=True, verbose_name=_('Создано'))
 
@@ -1671,10 +1679,14 @@ class MasterCashDebt(models.Model):
     """Долг мастера по наличным: получил от клиента → должен сдать в кассу"""
     master = models.ForeignKey(Master, on_delete=models.CASCADE, related_name='cash_debts', verbose_name=_('Мастер'))
     order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name='cash_debts', verbose_name=_('Заявка'))
+    payment = models.ForeignKey('Payment', on_delete=models.SET_NULL, null=True, blank=True,
+                                related_name='cash_debts', verbose_name=_('Платёж'))
     amount = models.DecimalField(max_digits=10, decimal_places=2, verbose_name=_('Сумма'))
     is_paid_to_office = models.BooleanField(default=False, verbose_name=_('Сдано в кассу'))
     paid_to_office_at = models.DateTimeField(null=True, blank=True, verbose_name=_('Дата сдачи в кассу'))
     accepted_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='accepted_cash', verbose_name=_('Принял в кассу'))
+    receipt = models.ForeignKey('CashReceipt', on_delete=models.SET_NULL, null=True, blank=True,
+                                related_name='cash_debts', verbose_name=_('Приходный ордер'))
     notes = models.TextField(blank=True, verbose_name=_('Примечания'))
     created_at = models.DateTimeField(auto_now_add=True, verbose_name=_('Создано'))
 
@@ -1686,6 +1698,35 @@ class MasterCashDebt(models.Model):
     def __str__(self):
         status = '✅ сдано' if self.is_paid_to_office else '❌ не сдано'
         return f'{self.master}: {self.amount} ₽ — {self.order.number} ({status})'
+
+
+class CashReceipt(models.Model):
+    """Приходный кассовый ордер (ПКО): подтверждение поступления денег в кассу"""
+    KIND_CHOICES = [
+        ('cash_master', _('Принято от мастера (наличные)')),
+        ('card', _('Поступление на карту / счёт')),
+        ('other', _('Прочее поступление')),
+    ]
+
+    number = models.CharField(max_length=40, unique=True, verbose_name=_('Номер'))
+    kind = models.CharField(max_length=20, choices=KIND_CHOICES, default='cash_master', verbose_name=_('Вид'))
+    amount = models.DecimalField(max_digits=12, decimal_places=2, verbose_name=_('Сумма'))
+    master = models.ForeignKey(Master, on_delete=models.SET_NULL, null=True, blank=True,
+                               related_name='cash_receipts', verbose_name=_('Мастер'))
+    payer_name = models.CharField(max_length=255, blank=True, verbose_name=_('От кого принято'))
+    basis = models.CharField(max_length=500, blank=True, verbose_name=_('Основание'))
+    received_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='cash_receipts', verbose_name=_('Принял (кассир)'))
+    notes = models.TextField(blank=True, verbose_name=_('Примечания'))
+    created_at = models.DateTimeField(default=timezone.now, verbose_name=_('Дата'))
+
+    class Meta:
+        verbose_name = _('Приходный кассовый ордер')
+        verbose_name_plural = _('Приходные кассовые ордера')
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.number} — {self.amount} ₽'
 
 
 class MasterInventoryDebt(models.Model):

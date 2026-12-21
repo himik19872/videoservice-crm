@@ -1990,27 +1990,30 @@ tr:nth-child(even) {{ background: #f9f9f9; }}
         payment = Payment.objects.create(
             order=order, amount=float(amount), payment_method=method,
             collected_by_master=master, collected_by_master_at=timezone.now(),
-            is_submitted_to_office=False, received_by=request.user
+            is_submitted_to_office=False, received_by=request.user,
+            cashier_confirmed=False,
         )
-        # Если наличные — создаём долг мастеру
+        # Наличные — деньги на руках у мастера до сдачи кассиру
         if method == 'cash':
-            MasterCashDebt.objects.create(
-                master=master, order=order, amount=float(amount),
-                notes=f'Наличные от клиента по заявке {order.number}'
-            )
+            from .cash_views import ensure_cash_debt
+            ensure_cash_debt(payment, master=master)
         return Response({'ok': True, 'payment_id': payment.id})
 
     @action(detail=True, methods=['post'])
     def submit_cash(self, request, pk=None):
-        """Мастер сдал наличные в кассу"""
-        debt = MasterCashDebt.objects.filter(order_id=pk, is_paid_to_office=False).first()
+        """Принять наличные по заявке в кассу (создаёт ПКО).'''"""
+        from .permissions import user_has
+        if not user_has(request.user, 'payments_manage'):
+            return Response({'error': 'Принимать наличные может только кассир'}, status=403)
+        debt = MasterCashDebt.objects.filter(order_id=pk, is_paid_to_office=False).select_related(
+            'master', 'master__user', 'order', 'payment'
+        ).first()
         if not debt:
             return Response({'error': 'Нет неоплаченного долга по этой заявке'}, status=404)
-        debt.is_paid_to_office = True
-        debt.paid_to_office_at = timezone.now()
-        debt.accepted_by = request.user
-        debt.save()
-        return Response({'ok': True})
+        from .cash_views import accept_master_debts
+        receipt = accept_master_debts(debt.master, [debt], request.user,
+                                      notes=(request.data.get('notes') or ''))
+        return Response({'ok': True, 'receipt': receipt})
 
     @action(detail=True, methods=['post'])
     def return_item(self, request, pk=None):
@@ -5178,7 +5181,43 @@ class PaymentViewSet(viewsets.ModelViewSet):
     queryset = Payment.objects.select_related('order', 'order__client', 'received_by')
     serializer_class = PaymentSerializer
     filter_backends = [DjangoFilterBackend, filters.SearchFilter]
-    filterset_fields = ['payment_method', 'is_received', 'order']
+    filterset_fields = ['payment_method', 'is_received', 'order', 'cashier_confirmed']
+
+    def perform_create(self, serializer):
+        """Создание оплаты.
+
+        * Мастер получил наличные → фиксируем долг до сдачи кассиру.
+        * Мастер принял карту/перевод → ждёт подтверждения кассиром.
+        * Сотрудник с правом «Финансы: управление» вносит оплату сам →
+          деньги уже в кассе/на карте, сразу подтверждено.
+        """
+        from .permissions import user_has
+        from .cash_views import ensure_cash_debt
+
+        payment = serializer.save()
+        user = self.request.user
+        master = getattr(user, 'master_profile', None) or payment.collected_by_master
+
+        if not payment.received_by_id:
+            payment.received_by = user
+        if master and not payment.collected_by_master_id:
+            payment.collected_by_master = master
+            payment.collected_by_master_at = timezone.now()
+        payment.save()
+
+        if master and payment.payment_method == 'cash':
+            # наличные у мастера → долг до сдачи в кассу
+            ensure_cash_debt(payment, master=master)
+        elif not master and user_has(user, 'payments_manage'):
+            # сотрудник внёс оплату непосредственно в кассу / на карту
+            payment.cashier_confirmed = True
+            payment.cashier_confirmed_at = timezone.now()
+            payment.cashier_confirmed_by = user
+            payment.is_submitted_to_office = True
+            payment.save(update_fields=[
+                'cashier_confirmed', 'cashier_confirmed_at',
+                'cashier_confirmed_by', 'is_submitted_to_office',
+            ])
 
     @action(detail=False, methods=['get'])
     def summary(self, request):

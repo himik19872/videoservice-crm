@@ -175,6 +175,19 @@ function AppStack() {
           headerRight: commonHeaderRight,
         }}
       />
+      {/* Личные заявки мастера/инженера: только там, где он исполнитель */}
+      <Stack.Screen
+        name="MyOrders"
+        component={OrdersListScreen as any}
+        initialParams={{ mode: 'executor' }}
+        options={{
+          title: '🔧 Мои заявки',
+          headerStyle,
+          headerTintColor,
+          headerTitleStyle: { fontWeight: '600' },
+          headerRight: commonHeaderRight,
+        }}
+      />
       <Stack.Screen
         name="OrderDetail"
         component={OrderDetailScreen as any}

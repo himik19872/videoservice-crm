@@ -251,6 +251,14 @@ USER_ACTION_RULES = [
     (re.compile(r'^/api/users/\d+/(effective_permissions|verify_permission)/?$'), 'users_manage'),
 ]
 
+# Касса: мастер видит свои наличные сам, остальное — по правам финансов
+CASH_ACTION_RULES = [
+    (re.compile(r'^/api/cash/my_debts/?$'), None),
+    (re.compile(r'^/api/cash/queue/?$'), 'payments_view'),
+    (re.compile(r'^/api/cash/(receipts|receipts/\d+/print)/?$'), 'payments_view'),
+    (re.compile(r'^/api/cash/(accept_master|confirm_card)/?$'), 'payments_manage'),
+]
+
 
 # Права, которые подразумевают право на просмотр своего раздела:
 # нельзя управлять тем, чего сотрудник не видит в интерфейсе.
@@ -379,6 +387,11 @@ def required_permission(method: str, path: str):
 
     # Диагностика прав сотрудников
     for pattern, perm in USER_ACTION_RULES:
+        if pattern.match(path):
+            return perm
+
+    # Касса: наличные мастеров и ПКО
+    for pattern, perm in CASH_ACTION_RULES:
         if pattern.match(path):
             return perm
 

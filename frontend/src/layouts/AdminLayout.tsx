@@ -35,6 +35,7 @@ const MENU_PERMS: Record<string, string> = {
   '/estimates': 'estimates_view',
   '/estimate-services': 'estimates_view',
   '/finance': 'payments_view',
+  '/cash': 'payments_view',
   '/calendar': 'orders_view_all',
   '/messages': 'messages_view',
   '/reports': 'reports_view',
@@ -160,6 +161,11 @@ const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
       key: '/finance',
       icon: <DollarOutlined />,
       label: 'Финансы',
+    },
+    {
+      key: '/cash',
+      icon: <BankOutlined />,
+      label: 'Касса',
     },
     {
       key: '/calendar',

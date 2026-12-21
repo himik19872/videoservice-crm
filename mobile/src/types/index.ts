@@ -64,6 +64,15 @@ export interface Order {
   payment_type?: string | null;
   is_paid?: boolean;
   photo_report_required?: boolean;
+  // Документы по заявке: договор и акт выполненных работ
+  contract_required?: boolean;
+  contract_note?: string;
+  act_required?: boolean;
+  has_act?: boolean;
+  act_media?: { id: number; file: string; uploaded_at?: string; uploaded_by?: string }[];
+  // Откуда заявка: квартира / УК / подъезд
+  order_source?: 'apartment' | 'uk' | 'entrance';
+  order_source_display?: string;
   client_available_from?: string;
   client_available_to?: string;
   city?: string;
@@ -77,6 +86,14 @@ export interface Order {
   created_at: string;
   updated_at: string;
   scheduled_at?: string | null;
+  // Перенос заявки на другую дату
+  postpone_reason?: string;
+  postponed_at?: string | null;
+  postponed_by_name?: string;
+  // Контроль заявки (ждём документы, оплату и т.п.)
+  is_on_control?: boolean;
+  control_reason?: string;
+  controller_name?: string;
   deadline?: string | null;
   completed_at?: string;
   confirmed_at?: string;

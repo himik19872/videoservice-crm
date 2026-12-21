@@ -32,6 +32,7 @@ import SystemSettingsPage from './pages/settings/SystemSettingsPage';
 import AsteriskSettingsPage from './pages/settings/AsteriskSettingsPage';
 import ReportsPage from './pages/reports/ReportsPage';
 import FinancePage from './pages/reports/FinancePage';
+import CashRegisterPage from './pages/reports/CashRegisterPage';
 import InventoryPage from './pages/equipment/InventoryPage';
 import SuppliersPage from './pages/equipment/SuppliersPage';
 import SupplyInvoicesPage from './pages/equipment/SupplyInvoicesPage';
@@ -197,6 +198,7 @@ function AppContent() {
         <Route path="/issue-orders" element={<IssueOrdersPage />} />
         <Route path="/purchase-requests" element={<PurchaseRequestsPage />} />
         <Route path="/finance" element={<FinancePage />} />
+        <Route path="/cash" element={<CashRegisterPage />} />
         <Route path="/calendar" element={<CalendarPage />} />
         <Route path="/messages" element={<MessagesPage />} />
         <Route path="/estimates" element={<EstimatesPage />} />

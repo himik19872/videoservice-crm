@@ -17,6 +17,9 @@ const ALL_ORDERS_ROLES = [
   'general_director',
 ];
 
+/** Роли, которым доступен фильтр по мастерам (инженер смотрит заявки своих мастеров) */
+const MASTER_FILTER_ROLES = [...ALL_ORDERS_ROLES, 'engineer'];
+
 export const effectiveRole = (user?: User | null): string =>
   String(user?.profile?.role || user?.role || '');
 
@@ -30,5 +33,12 @@ export const hasPermission = (user: User | null | undefined, key: string): boole
 export const canViewAllOrders = (user?: User | null): boolean => {
   if (!user) return false;
   if (ALL_ORDERS_ROLES.includes(effectiveRole(user))) return true;
+  return hasPermission(user, 'orders_view_all');
+};
+
+/** Доступен ли выбор конкретного мастера (диспетчер, руководство, инженер) */
+export const canFilterOrdersByMaster = (user?: User | null): boolean => {
+  if (!user) return false;
+  if (MASTER_FILTER_ROLES.includes(effectiveRole(user))) return true;
   return hasPermission(user, 'orders_view_all');
 };
