@@ -79,11 +79,16 @@ const MasterDetailPage: React.FC = () => {
   const [history, setHistory] = useState<any>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
 
+  // Смены мастера
+  const [shifts, setShifts] = useState<any>(null);
+  const [shiftsLoading, setShiftsLoading] = useState(false);
+
   useEffect(() => {
     fetchMaster();
     fetchRegions();
     fetchCard();
     fetchMileage('week');
+    fetchShifts();
   }, [id]);
 
   useEffect(() => {
@@ -93,6 +98,18 @@ const MasterDetailPage: React.FC = () => {
   useEffect(() => {
     fetchHistory();
   }, [id, historyPeriod, historyStatus, historyRange]);
+
+  const fetchShifts = async () => {
+    setShiftsLoading(true);
+    try {
+      const res = await api.get(`/masters/${id}/shifts/`);
+      setShifts(res.data);
+    } catch (e) {
+      /* истории смен может не быть */
+    } finally {
+      setShiftsLoading(false);
+    }
+  };
 
   const fetchHistory = async () => {
     setHistoryLoading(true);
@@ -890,6 +907,89 @@ const MasterDetailPage: React.FC = () => {
           </Button>
         </Col>
       </Row>
+
+      {/* Смены мастера */}
+      <Card
+        style={{ marginTop: 16 }}
+        title={<span>🕒 Смены мастера</span>}
+        size="small"
+        extra={
+          <Space>
+            {shifts?.active_shift && (
+              <Tag color="green">На смене с {dayjs(shifts.active_shift.started_at).format('HH:mm')}</Tag>
+            )}
+            <Button size="small" icon={<ReloadOutlined />} loading={shiftsLoading} onClick={fetchShifts} />
+          </Space>
+        }
+      >
+        {(shifts?.items || []).length === 0 ? (
+          <Text type="secondary">Смен ещё не было</Text>
+        ) : (
+          <Table
+            dataSource={shifts?.items || []}
+            rowKey="id"
+            size="small"
+            loading={shiftsLoading}
+            pagination={{ pageSize: 10, showSizeChanger: false }}
+            columns={[
+              {
+                title: 'Дата', dataIndex: 'started_at', key: 'date', width: 110,
+                render: (v: string) => dayjs(v).format('DD.MM.YYYY'),
+              },
+              {
+                title: 'Открыл', dataIndex: 'started_at', key: 'start', width: 90,
+                render: (v: string) => dayjs(v).format('HH:mm'),
+              },
+              {
+                title: 'Закрыл', dataIndex: 'ended_at', key: 'end', width: 110,
+                render: (v: string | null, r: any) => v
+                  ? dayjs(v).format('HH:mm')
+                  : (r.is_active ? <Tag color="green">сейчас на смене</Tag> : '—'),
+              },
+              {
+                title: 'Часов', dataIndex: 'hours_worked', key: 'hours', width: 80,
+                render: (v: number) => v ? `${v} ч` : '—',
+              },
+              {
+                title: 'Заявок', key: 'orders', width: 150,
+                render: (_: any, r: any) => (
+                  <span>
+                    <Tag color="green">{r.orders_completed}</Tag>
+                    <Text type="secondary" style={{ fontSize: 11 }}>из {r.orders_total}</Text>
+                  </span>
+                ),
+              },
+              {
+                title: 'Перенесено', dataIndex: 'orders_postponed', key: 'postp', width: 100,
+                render: (v: number) => v ? <Tag color="orange">{v}</Tag> : '—',
+              },
+              {
+                title: 'Осталось', dataIndex: 'orders_not_done', key: 'left', width: 100,
+                render: (v: number) => v ? <Tag color="red">{v}</Tag> : '—',
+              },
+              {
+                title: 'Одометр, км', key: 'odo', width: 150,
+                render: (_: any, r: any) => (
+                  r.odometer_start != null || r.odometer_end != null ? (
+                    <span>
+                      <Text strong>{Number(r.odometer_km || 0).toFixed(1)}</Text>
+                      {r.odometer_start != null && r.odometer_end != null && (
+                        <div style={{ fontSize: 11, color: '#8c8c8c' }}>
+                          {r.odometer_start} → {r.odometer_end}
+                        </div>
+                      )}
+                    </span>
+                  ) : '—'
+                ),
+              },
+              {
+                title: 'GPS, км', dataIndex: 'gps_km', key: 'gps', width: 90,
+                render: (v: number) => v ? Number(v).toFixed(1) : '—',
+              },
+            ]}
+          />
+        )}
+      </Card>
 
       {/* История заявок мастера */}
       <Card

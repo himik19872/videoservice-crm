@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { NavigationContainer, DefaultTheme, DarkTheme } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
-import { ActivityIndicator, View, Text, TouchableOpacity, StyleSheet, Alert, Platform } from 'react-native';
+import { ActivityIndicator, View, Text, TouchableOpacity, StyleSheet, Alert, Platform, Modal, TextInput, ScrollView } from 'react-native';
 import { AuthProvider, useAuth } from './src/contexts/AuthContext';
 import { ThemeProvider, useTheme } from './src/contexts/ThemeContext';
 import { OfflineProvider, setOfflineApi, useOffline } from './src/contexts/OfflineContext';
@@ -10,6 +10,7 @@ import { NotificationsProvider } from './src/contexts/NotificationsContext';
 import api from './src/services/api';
 import { autoCheckUpdates, checkForUpdates, downloadAndInstall } from './src/services/updateService';
 import { navigationRef } from './src/services/navigationRef';
+import { onOpenShiftRequest } from './src/services/shiftEvents';
 
 // Screens
 import LoginScreen from './src/screens/LoginScreen';
@@ -73,6 +74,13 @@ function AppStack() {
   const { theme, isDark, toggleTheme } = useTheme();
   const { isOnline, pendingActions } = useOffline();
   const [shiftActive, setShiftActive] = React.useState(false);
+  // Модалки смены: 'start' — «Доброе утро», 'end' — итоги смены, 'result' — результат закрытия
+  const [shiftModal, setShiftModal] = React.useState<null | 'start' | 'end' | 'result'>(null);
+  const [morning, setMorning] = React.useState<any>(null);
+  const [morningLoading, setMorningLoading] = React.useState(false);
+  const [shiftOdo, setShiftOdo] = React.useState('');
+  const [shiftSaving, setShiftSaving] = React.useState(false);
+  const [shiftResult, setShiftResult] = React.useState<any>(null);
 
   const checkShift = async () => {
     try {
@@ -82,22 +90,89 @@ function AppStack() {
   };
   React.useEffect(() => { checkShift(); }, []);
 
+  // Другие экраны могут попросить открыть смену (например, при попытке взять заявку без смены)
+  const shiftActiveRef = React.useRef(false);
+  React.useEffect(() => { shiftActiveRef.current = shiftActive; }, [shiftActive]);
+  React.useEffect(() => onOpenShiftRequest(() => {
+    if (shiftActiveRef.current) {
+      Alert.alert('Смена уже открыта', 'Можно работать с заявками.');
+      return;
+    }
+    setShiftOdo('');
+    setShiftModal('start');
+    setMorning(null);
+    setMorningLoading(true);
+    api.get('/shifts/morning/')
+      .then((res) => setMorning(res.data))
+      .catch(() => setMorning({ greeting: 'Доброе утро!', orders_today: 0, orders: [], overdue: 0, cash_on_hand: 0 }))
+      .finally(() => setMorningLoading(false));
+  }), []);
+
   const isStaff = user?.role === 'admin' || user?.role === 'dispatcher';
   const roleLabel = user?.role === 'admin' ? 'Админ' : user?.role === 'dispatcher' ? 'Диспетчер' : 'Мастер';
 
+  /** Кнопка в шапке: если смена открыта — показать итоги и закрыть, иначе — «Доброе утро» */
   const toggleShift = async () => {
+    setShiftOdo('');
+    if (shiftActive) {
+      setShiftModal('end');
+      return;
+    }
+    setShiftModal('start');
+    setMorning(null);
+    setMorningLoading(true);
     try {
-      if (shiftActive) {
-        await api.post('/shifts/end/');
-        setShiftActive(false);
-        Alert.alert('Смена закрыта', 'До встречи!');
-      } else {
-        await api.post('/shifts/start/');
-        setShiftActive(true);
-        Alert.alert('Смена открыта', 'Удачного дня!');
-      }
+      const res = await api.get('/shifts/morning/');
+      setMorning(res.data);
     } catch (e: any) {
-      Alert.alert('Ошибка', e?.response?.data?.error || 'Не удалось');
+      setMorning({ greeting: 'Доброе утро!', orders_today: 0, orders: [], overdue: 0, cash_on_hand: 0 });
+    } finally {
+      setMorningLoading(false);
+    }
+  };
+
+  const submitStartShift = async () => {
+    if (shiftSaving) return;
+    const raw = shiftOdo.trim().replace(',', '.');
+    if (raw && isNaN(Number(raw))) {
+      Alert.alert('Проверьте пробег', 'Введите число — показания одометра в км');
+      return;
+    }
+    setShiftSaving(true);
+    try {
+      const body: any = {};
+      if (raw) body.odometer_start = Number(raw);
+      const res = await api.post('/shifts/start/', body);
+      setShiftActive(true);
+      setShiftModal(null);
+      setMorning(res.data?.morning || morning);
+      Alert.alert('🌅 Смена открыта', `Удачного дня! Заявок на сегодня: ${res.data?.morning?.orders_today ?? morning?.orders_today ?? 0}`);
+    } catch (e: any) {
+      Alert.alert('Ошибка', e?.response?.data?.error || 'Не удалось открыть смену');
+    } finally {
+      setShiftSaving(false);
+    }
+  };
+
+  const submitEndShift = async () => {
+    if (shiftSaving) return;
+    const raw = shiftOdo.trim().replace(',', '.');
+    if (raw && isNaN(Number(raw))) {
+      Alert.alert('Проверьте пробег', 'Введите число — показания одометра в км');
+      return;
+    }
+    setShiftSaving(true);
+    try {
+      const body: any = {};
+      if (raw) body.odometer_end = Number(raw);
+      const res = await api.post('/shifts/end/', body);
+      setShiftActive(false);
+      setShiftResult(res.data);
+      setShiftModal('result');
+    } catch (e: any) {
+      Alert.alert('Ошибка', e?.response?.data?.error || 'Не удалось закрыть смену');
+    } finally {
+      setShiftSaving(false);
     }
   };
 
@@ -162,6 +237,7 @@ function AppStack() {
   );
 
   return (
+    <>
     <Stack.Navigator>
       {/* Основные экраны */}
       <Stack.Screen
@@ -318,6 +394,183 @@ function AppStack() {
         }}
       />
     </Stack.Navigator>
+
+      {/* Модалка «Доброе утро» — открытие смены */}
+      <Modal visible={shiftModal === 'start'} transparent animationType="fade" onRequestClose={() => setShiftModal(null)}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { backgroundColor: theme.card }]}>
+            <ScrollView style={{ maxHeight: 540 }}>
+              {morningLoading ? (
+                <ActivityIndicator size="large" color="#1677ff" style={{ padding: 24 }} />
+              ) : (
+                <>
+                  <Text style={[styles.modalTitle, { color: theme.text }]}>☀️ {morning?.greeting || 'Доброе утро!'}</Text>
+                  <View style={styles.shiftStatsRow}>
+                    <View style={styles.shiftStatBox}>
+                      <Text style={styles.shiftStatNum}>{morning?.orders_today ?? 0}</Text>
+                      <Text style={styles.shiftStatLbl}>заявок{String.fromCharCode(10)}на сегодня</Text>
+                    </View>
+                    <View style={styles.shiftStatBox}>
+                      <Text style={styles.shiftStatNum}>{morning?.scheduled_today ?? 0}</Text>
+                      <Text style={styles.shiftStatLbl}>по времени</Text>
+                    </View>
+                    <View style={styles.shiftStatBox}>
+                      <Text style={[styles.shiftStatNum, (morning?.overdue ?? 0) > 0 ? { color: '#ff4d4f' } : null]}>
+                        {morning?.overdue ?? 0}
+                      </Text>
+                      <Text style={styles.shiftStatLbl}>просрочено</Text>
+                    </View>
+                  </View>
+
+                  {(morning?.orders || []).length > 0 && (
+                    <View style={{ marginTop: 10 }}>
+                      <Text style={{ fontSize: 12, color: theme.textSecondary, marginBottom: 4 }}>Заявки:</Text>
+                      {(morning.orders || []).slice(0, 6).map((o: any) => (
+                        <Text key={o.id} style={{ fontSize: 13, color: theme.text, marginBottom: 2 }} numberOfLines={1}>
+                          • №{o.number} {o.sla_due_display ? 'до ' + o.sla_due_display + ' ' : ''}{o.address}
+                        </Text>
+                      ))}
+                      {(morning.orders || []).length > 6 && (
+                        <Text style={{ fontSize: 12, color: theme.textTertiary }}>…и ещё {(morning.orders || []).length - 6}</Text>
+                      )}
+                    </View>
+                  )}
+
+                  {(morning?.cash_on_hand ?? 0) > 0 && (
+                    <Text style={{ fontSize: 13, color: '#cf1322', marginTop: 8 }}>
+                      💰 Наличные на руках: {morning.cash_on_hand} ₽ ({morning.cash_count || 0}) — не забыть сдать в кассу
+                    </Text>
+                  )}
+
+                  <Text style={styles.modalLabel}>Пробег по одометру на старте (км)</Text>
+                  <TextInput
+                    style={[styles.modalInput, { borderColor: theme.border, color: theme.text, backgroundColor: theme.inputBg }]}
+                    value={shiftOdo}
+                    onChangeText={setShiftOdo}
+                    keyboardType="numeric"
+                    placeholder="Например: 123456"
+                    placeholderTextColor={theme.textTertiary}
+                  />
+                  <Text style={{ fontSize: 11, color: theme.textTertiary, marginTop: 4 }}>
+                    Введите показания одометра сейчас, чтобы в конце смены посчитать пробег.
+                  </Text>
+
+                  <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
+                    <TouchableOpacity
+                      style={[styles.modalBtn, { backgroundColor: '#8c8c8c' }]}
+                      onPress={() => setShiftModal(null)}
+                    >
+                      <Text style={styles.modalBtnText}>Отмена</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.modalBtn, { backgroundColor: '#52c41a', flex: 1 }]}
+                      onPress={submitStartShift}
+                      disabled={shiftSaving}
+                    >
+                      <Text style={styles.modalBtnText}>{shiftSaving ? 'Открываем…' : '▶ Открыть смену'}</Text>
+                    </TouchableOpacity>
+                  </View>
+                </>
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Модалка закрытия смены — конечный пробег */}
+      <Modal visible={shiftModal === 'end'} transparent animationType="fade" onRequestClose={() => setShiftModal(null)}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { backgroundColor: theme.card }]}>
+            <Text style={[styles.modalTitle, { color: theme.text }]}>🌇 Закрытие смены</Text>
+            <Text style={{ fontSize: 13, color: theme.textSecondary, marginBottom: 10 }}>
+              Введите показания одометра сейчас — посчитаем пробег за смену и покажем итоги.
+            </Text>
+            <Text style={styles.modalLabel}>Пробег по одометру на финише (км)</Text>
+            <TextInput
+              style={[styles.modalInput, { borderColor: theme.border, color: theme.text, backgroundColor: theme.inputBg }]}
+              value={shiftOdo}
+              onChangeText={setShiftOdo}
+              keyboardType="numeric"
+              placeholder="Например: 123520"
+              placeholderTextColor={theme.textTertiary}
+            />
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
+              <TouchableOpacity
+                style={[styles.modalBtn, { backgroundColor: '#8c8c8c' }]}
+                onPress={() => setShiftModal(null)}
+              >
+                <Text style={styles.modalBtnText}>Отмена</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modalBtn, { backgroundColor: '#fa8c16', flex: 1 }]}
+                onPress={submitEndShift}
+                disabled={shiftSaving}
+              >
+                <Text style={styles.modalBtnText}>{shiftSaving ? 'Закрываем…' : '⏹ Закрыть смену'}</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Модалка итогов смены */}
+      <Modal visible={shiftModal === 'result'} transparent animationType="fade" onRequestClose={() => setShiftModal(null)}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { backgroundColor: theme.card }]}>
+            <ScrollView style={{ maxHeight: 540 }}>
+              <Text style={[styles.modalTitle, { color: theme.text }]}>✅ Смена закрыта</Text>
+              <Text style={{ fontSize: 15, color: '#52c41a', fontWeight: '600', textAlign: 'center', marginBottom: 12 }}>
+                {shiftResult?.summary?.thanks || 'Спасибо за работу!'}
+              </Text>
+
+              <View style={styles.shiftStatsRow}>
+                <View style={styles.shiftStatBox}>
+                  <Text style={[styles.shiftStatNum, { color: '#52c41a' }]}>{shiftResult?.summary?.orders_completed ?? 0}</Text>
+                  <Text style={styles.shiftStatLbl}>выполнено</Text>
+                </View>
+                <View style={styles.shiftStatBox}>
+                  <Text style={[styles.shiftStatNum, { color: '#fa8c16' }]}>{shiftResult?.summary?.orders_postponed ?? 0}</Text>
+                  <Text style={styles.shiftStatLbl}>перенесено</Text>
+                </View>
+                <View style={styles.shiftStatBox}>
+                  <Text style={[styles.shiftStatNum, { color: '#ff4d4f' }]}>{shiftResult?.summary?.orders_not_done ?? 0}</Text>
+                  <Text style={styles.shiftStatLbl}>осталось</Text>
+                </View>
+              </View>
+
+              <View style={{ marginTop: 12 }}>
+                <Text style={styles.modalRow}>🕒 Смена: {shiftResult?.hours_worked ?? 0} ч</Text>
+                <Text style={styles.modalRow}>
+                  🚗 Пробег по одометру: {shiftResult?.summary?.odometer_km ?? 0} км
+                  {shiftResult?.odometer_start != null && shiftResult?.odometer_end != null
+                    ? ` (${shiftResult.odometer_start} → ${shiftResult.odometer_end})`
+                    : ''}
+                </Text>
+                <Text style={styles.modalRow}>
+                  📡 Пробег по GPS: {shiftResult?.summary?.gps_km ?? 0} км
+                  {shiftResult?.summary?.has_tracker ? ' (по маяку)' : ' (по приложению)'}
+                </Text>
+                {shiftResult?.summary?.rating && (
+                  <Text style={styles.modalRow}>
+                    🏆 Рейтинг среди мастеров: {shiftResult.summary.rating.place} место из {shiftResult.summary.rating.total}
+                    {shiftResult.summary.rating.closed_orders != null
+                      ? ` (закрыто ${shiftResult.summary.rating.closed_orders} заявок за месяц)`
+                      : ''}
+                  </Text>
+                )}
+              </View>
+
+              <TouchableOpacity
+                style={[styles.modalBtn, { backgroundColor: theme.primary, marginTop: 16 }]}
+                onPress={() => setShiftModal(null)}
+              >
+                <Text style={styles.modalBtnText}>Понятно</Text>
+              </TouchableOpacity>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+    </>
   );
 }
 
@@ -426,4 +679,17 @@ const styles = StyleSheet.create({
   logoutText: { color: '#fff', fontSize: 13, fontWeight: '500' },
   shiftBtn: { marginRight: 10, paddingVertical: 4, paddingHorizontal: 10, borderRadius: 12 },
   shiftBtnText: { color: '#fff', fontSize: 13, fontWeight: '600' },
+  // Модалки смены
+  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', padding: 16 },
+  modalCard: { borderRadius: 14, padding: 16 },
+  modalTitle: { fontSize: 18, fontWeight: '700', textAlign: 'center', marginBottom: 12 },
+  modalLabel: { fontSize: 13, fontWeight: '600', marginTop: 12, marginBottom: 4, color: '#555' },
+  modalInput: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16 },
+  modalBtn: { paddingVertical: 12, paddingHorizontal: 16, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  modalBtnText: { color: '#fff', fontSize: 15, fontWeight: '700' },
+  modalRow: { fontSize: 14, marginBottom: 4 },
+  shiftStatsRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 8 },
+  shiftStatBox: { flex: 1, alignItems: 'center', paddingVertical: 8 },
+  shiftStatNum: { fontSize: 22, fontWeight: '700', color: '#333' },
+  shiftStatLbl: { fontSize: 11, color: '#888', textAlign: 'center' },
 });

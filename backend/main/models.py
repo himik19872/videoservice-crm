@@ -1152,6 +1152,13 @@ class WorkShift(models.Model):
     total_cost = models.DecimalField(max_digits=12, decimal_places=2, default=0, verbose_name=_('Общая стоимость'))
     total_mileage_km = models.FloatField(default=0, verbose_name=_('Пробег (км)'))
     hours_worked = models.FloatField(default=0, verbose_name=_('Часов на смене'))
+    # Одометр и итоги смены (вводит мастер в приложении)
+    odometer_start = models.FloatField(null=True, blank=True, verbose_name=_('Одометр на старте, км'))
+    odometer_end = models.FloatField(null=True, blank=True, verbose_name=_('Одометр на финише, км'))
+    odometer_km = models.FloatField(default=0, verbose_name=_('Пробег по одометру, км'))
+    gps_km = models.FloatField(default=0, verbose_name=_('Пробег по GPS, км'))
+    orders_postponed = models.PositiveIntegerField(default=0, verbose_name=_('Перенесено заявок'))
+    orders_not_done = models.PositiveIntegerField(default=0, verbose_name=_('Не выполнено заявок'))
 
     class Meta:
         verbose_name = _('Рабочая смена')

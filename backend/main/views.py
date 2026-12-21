@@ -257,6 +257,42 @@ class MasterViewSet(viewsets.ModelViewSet):
             } if device else None,
         })
 
+    @action(detail=True, methods=['get'])
+    def shifts(self, request, pk=None):
+        """История смен мастера: когда открыл / закрыл, одометр, итоги."""
+        master = self.get_object()
+        qs = WorkShift.objects.filter(user=master.user).order_by('-started_at')[:90]
+
+        def _row(s):
+            ended = s.ended_at
+            return {
+                'id': s.id,
+                'started_at': s.started_at.isoformat(),
+                'started_at_display': timezone.localtime(s.started_at).strftime('%d.%m.%Y %H:%M'),
+                'ended_at': ended.isoformat() if ended else None,
+                'ended_at_display': timezone.localtime(ended).strftime('%d.%m.%Y %H:%M') if ended else '',
+                'is_active': s.is_active,
+                'hours_worked': round(float(s.hours_worked or 0), 1),
+                'orders_total': s.orders_total,
+                'orders_completed': s.orders_completed,
+                'orders_postponed': s.orders_postponed,
+                'orders_not_done': s.orders_not_done,
+                'odometer_start': s.odometer_start,
+                'odometer_end': s.odometer_end,
+                'odometer_km': round(float(s.odometer_km or 0), 1),
+                'gps_km': round(float(s.gps_km or 0), 1),
+                'total_cost': float(s.total_cost or 0),
+            }
+
+        items = [_row(s) for s in qs]
+        active = next((i for i in items if i['is_active']), None)
+        return Response({
+            'master_id': master.id,
+            'master_name': str(master),
+            'active_shift': active,
+            'items': items,
+        })
+
     @action(detail=True, methods=['post'])
     def report_location(self, request, pk=None):
         """Приложение мастера отбивает точку — сохраняем в трек как source='app'"""
@@ -2139,6 +2175,26 @@ class OrderViewSet(viewsets.ModelViewSet):
         )
         return Response(OrderSerializer(order).data)
 
+    @staticmethod
+    def _shift_check(request):
+        """Мастер/монтажник может работать с заявкой только при открытой смене.
+
+        Возвращает Response с ошибкой, если смена закрыта, иначе None.
+        """
+        from .permissions import is_executor
+        if not is_executor(request.user):
+            return None
+        profile = getattr(request.user, 'profile', None)
+        if profile is None or getattr(profile, 'is_on_shift', False):
+            return None
+        return Response(
+            {
+                'error': 'Смена не открыта. Откройте смену, чтобы приступить к заявке.',
+                'shift_required': True,
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
     def update(self, request, *args, **kwargs):
         partial = kwargs.pop('partial', False)
         instance = self.get_object()
@@ -2170,6 +2226,15 @@ class OrderViewSet(viewsets.ModelViewSet):
         old_priority = instance.priority
         notes = (request.data.get('notes') or '').strip()
         new_status_value = request.data.get('status') or instance.status
+
+        # Работа по заявке (принять / начать / на паузу / выполнить) — только при открытой смене.
+        # Смотреть заявки можно и без смены.
+        if new_status_value != old_status and new_status_value in (
+            'accepted', 'in_progress', 'paused', 'need_help', 'completed',
+        ):
+            shift_error = self._shift_check(request)
+            if shift_error is not None:
+                return shift_error
 
         # Проверки — ДО сохранения. Раньше статус уже записывался в БД,
         # а потом возвращалась ошибка 400: приложение показывало сбой,
@@ -2717,6 +2782,10 @@ tr:nth-child(even) {{ background: #f9f9f9; }}
         """Начать выполнение заявки"""
         order = self.get_object()
 
+        shift_error = self._shift_check(request)
+        if shift_error is not None:
+            return shift_error
+
         if order.status != 'assigned':
             return Response(
                 {'error': 'Нельзя начать заявку, которая не назначена'},
@@ -2742,6 +2811,10 @@ tr:nth-child(even) {{ background: #f9f9f9; }}
     def complete(self, request, pk=None):
         """Завершить заявку"""
         order = self.get_object()
+
+        shift_error = self._shift_check(request)
+        if shift_error is not None:
+            return shift_error
 
         if order.status not in ['assigned', 'in_progress']:
             return Response({'error': 'Нельзя завершить заявку в текущем статусе'}, status=400)
@@ -5563,6 +5636,136 @@ class WorkShiftViewSet(viewsets.ModelViewSet):
     filter_backends = [DjangoFilterBackend, filters.OrderingFilter]
     filterset_fields = ['user', 'is_active']
 
+    # ── Вспомогательное ─────────────────────────────────────────────────
+    @staticmethod
+    def _parse_odometer(raw):
+        """'123456,7' → 123456.7; пусто → None; мусор → ValueError."""
+        if raw in (None, ''):
+            return None
+        try:
+            value = float(str(raw).replace(',', '.').replace(' ', ''))
+        except (TypeError, ValueError):
+            raise ValueError('bad')
+        if value < 0:
+            raise ValueError('bad')
+        return round(value, 1)
+
+    @staticmethod
+    def _gps_km_for_period(master, start, end):
+        """Пробег по GPS (трекер + приложение) за период смены."""
+        if not master:
+            return 0.0
+        try:
+            from .models import MasterTrackPoint
+            from .traccar_service import haversine_km, MIN_STEP_KM, MAX_SPEED_KMH
+        except Exception:
+            return 0.0
+        total = 0.0
+        for source in ('traccar', 'app'):
+            points = list(MasterTrackPoint.objects.filter(
+                master=master, source=source, recorded_at__gte=start, recorded_at__lte=end,
+            ).order_by('recorded_at'))
+            prev = None
+            for p in points:
+                if prev is not None:
+                    step = haversine_km(prev.latitude, prev.longitude, p.latitude, p.longitude)
+                    seconds = max((p.recorded_at - prev.recorded_at).total_seconds(), 1)
+                    speed = step / (seconds / 3600.0)
+                    if step >= MIN_STEP_KM and speed <= MAX_SPEED_KMH:
+                        total += step
+                prev = p
+        return round(total, 1)
+
+    @staticmethod
+    def _master_rating(master):
+        """Место мастера среди других по закрытым заявкам за текущий месяц."""
+        if not master:
+            return None
+        from django.db.models import Count, Q as _Q
+        from . import sla as sla_module
+        today = timezone.localdate()
+        first = today.replace(day=1)
+        rows = Order.objects.filter(status__in=sla_module.DONE_STATUSES).filter(
+            _Q(completed_at__date__range=(first, today)) |
+            _Q(confirmed_at__date__range=(first, today))
+        ).values('master_id').annotate(c=Count('id'))
+        counts = {r['master_id']: r['c'] for r in rows}
+        my = counts.get(master.id, 0)
+        total_masters = max(Master.objects.count(), len(counts))
+        place = 1 + sum(1 for mid, c in counts.items() if c > my)
+        return {
+            'place': place,
+            'total': total_masters,
+            'closed_orders': my,
+            'period': 'month',
+        }
+
+    def _morning_summary(self, user):
+        """Сводка «Доброе утро»: заявки на сегодня, деньги, рейтинг."""
+        from . import sla as sla_module
+
+        now = timezone.now()
+        today = timezone.localdate()
+        hour = timezone.localtime(now).hour
+        greeting = 'Доброе утро' if hour < 12 else ('Добрый день' if hour < 18 else 'Добрый вечер')
+        master = getattr(user, 'master_profile', None)
+
+        orders_qs = Order.objects.filter(master=master) if master else Order.objects.none()
+        active_qs = orders_qs.filter(status__in=sla_module.ACTIVE_STATUSES)
+        cfg = sla_module.get_config()
+
+        orders = []
+        overdue = 0
+        for o in active_qs.select_related('client').order_by('scheduled_at', 'sla_due_at', 'priority')[:20]:
+            state = sla_module.sla_state(o, now, cfg)
+            if state == 'overdue':
+                overdue += 1
+            orders.append({
+                'id': o.id,
+                'number': o.number,
+                'address': o.address,
+                'status': o.status,
+                'status_display': o.get_status_display(),
+                'priority': o.priority,
+                'priority_display': o.get_priority_display(),
+                'order_type_display': o.get_order_type_display(),
+                'sla_state': state,
+                'sla_due_display': (
+                    timezone.localtime(o.sla_due_at).strftime('%H:%M') if o.sla_due_at else ''
+                ),
+                'scheduled_display': (
+                    timezone.localtime(o.scheduled_at).strftime('%H:%M') if o.scheduled_at else ''
+                ),
+            })
+
+        cash_on_hand = 0.0
+        cash_count = 0
+        if master:
+            agg = MasterCashDebt.objects.filter(
+                master=master, is_paid_to_office=False
+            ).aggregate(s=Sum('amount'))
+            cash_on_hand = round(float(agg['s'] or 0), 2)
+            cash_count = MasterCashDebt.objects.filter(master=master, is_paid_to_office=False).count()
+
+        return {
+            'greeting': f'{greeting}, {user.first_name or user.username}!',
+            'date': today.isoformat(),
+            'orders_today': active_qs.count(),
+            'overdue': overdue,
+            'scheduled_today': active_qs.filter(scheduled_at__date=today).count(),
+            'orders_new': active_qs.filter(status__in=('new', 'assigned')).count(),
+            'orders_in_work': active_qs.filter(status__in=('accepted', 'in_progress', 'paused', 'need_help')).count(),
+            'cash_on_hand': cash_on_hand,
+            'cash_count': cash_count,
+            'rating': self._master_rating(master),
+            'orders': orders,
+        }
+
+    @action(detail=False, methods=['get'])
+    def morning(self, request):
+        """Сводка перед открытием смены — «Доброе утро»."""
+        return Response(self._morning_summary(request.user))
+
     @action(detail=False, methods=['post'])
     def start(self, request):
         try:
@@ -5572,14 +5775,27 @@ class WorkShiftViewSet(viewsets.ModelViewSet):
             profile = request.user.profile
         if profile.is_on_shift:
             return Response({'error': 'Смена уже начата'}, status=400)
+
+        try:
+            odometer_start = self._parse_odometer(request.data.get('odometer_start'))
+        except ValueError:
+            return Response({'error': 'Некорректный пробег одометра'}, status=400)
+
+        now = timezone.now()
         profile.is_on_shift = True
-        profile.shift_started_at = timezone.now()
+        profile.shift_started_at = now
         profile.save()
-        shift = WorkShift.objects.create(user=request.user, started_at=timezone.now())
-        return Response(WorkShiftSerializer(shift).data, status=201)
+        shift = WorkShift.objects.create(
+            user=request.user, started_at=now, odometer_start=odometer_start,
+        )
+        data = WorkShiftSerializer(shift).data
+        data['morning'] = self._morning_summary(request.user)
+        return Response(data, status=201)
 
     @action(detail=False, methods=['post'])
     def end(self, request):
+        from . import sla as sla_module
+
         try:
             profile = request.user.profile
         except UserProfile.DoesNotExist:
@@ -5587,26 +5803,79 @@ class WorkShiftViewSet(viewsets.ModelViewSet):
         shift = WorkShift.objects.filter(user=request.user, is_active=True).first()
         if not shift:
             return Response({'error': 'Нет активной смены'}, status=400)
+
+        try:
+            odometer_end = self._parse_odometer(request.data.get('odometer_end'))
+        except ValueError:
+            return Response({'error': 'Некорректный пробег одометра'}, status=400)
+        if odometer_end is not None and shift.odometer_start is not None and odometer_end < shift.odometer_start:
+            return Response(
+                {'error': f'Конечный пробег ({odometer_end:g} км) меньше начального ({shift.odometer_start:g} км)',
+                 'odometer_error': True},
+                status=400,
+            )
+
         now = timezone.now()
+        master = getattr(request.user, 'master_profile', None)
         shift.ended_at = now
         shift.is_active = False
-        orders = Order.objects.filter(master__user=request.user, updated_at__gte=shift.started_at, updated_at__lte=now)
-        if not orders.exists():
+
+        if master:
+            orders = Order.objects.filter(master=master)
+            done_qs = orders.filter(status__in=sla_module.DONE_STATUSES).filter(
+                Q(completed_at__gte=shift.started_at, completed_at__lte=now) |
+                Q(confirmed_at__gte=shift.started_at, confirmed_at__lte=now)
+            )
+            touched = orders.filter(updated_at__gte=shift.started_at, updated_at__lte=now)
+            if not touched.exists():
+                touched = done_qs
+            shift.orders_total = touched.count()
+            shift.orders_completed = done_qs.count()
+            shift.total_cost = done_qs.aggregate(s=Sum('cost'))['s'] or 0
+            shift.orders_postponed = orders.filter(
+                postponed_at__gte=shift.started_at, postponed_at__lte=now
+            ).count()
+            shift.orders_not_done = orders.filter(status__in=sla_module.ACTIVE_STATUSES).count()
+            shift.gps_km = self._gps_km_for_period(master, shift.started_at, now)
+        else:
             orders = Order.objects.filter(confirmed_by=request.user, updated_at__gte=shift.started_at, updated_at__lte=now)
-        shift.orders_total = orders.count()
-        shift.orders_completed = orders.filter(status__in=['completed', 'confirmed']).count()
-        shift.total_cost = orders.aggregate(s=Sum('cost'))['s'] or 0
-        try:
-            from .models import TraccarMileage
-            shift.total_mileage_km = TraccarMileage.objects.filter(master__user=request.user, synced_at__gte=shift.started_at, synced_at__lte=now).aggregate(s=Sum('distance_km'))['s'] or 0
-        except Exception:
-            pass
+            shift.orders_total = orders.count()
+            shift.orders_completed = orders.filter(status__in=['completed', 'confirmed']).count()
+            shift.total_cost = orders.aggregate(s=Sum('cost'))['s'] or 0
+
+        shift.total_mileage_km = shift.gps_km
+        if odometer_end is not None:
+            shift.odometer_end = odometer_end
+            if shift.odometer_start is not None:
+                shift.odometer_km = round(odometer_end - shift.odometer_start, 1)
+        elif shift.odometer_start is not None:
+            # Конечный пробег не введён — считаем пробег по GPS
+            shift.odometer_km = shift.gps_km
+
         shift.hours_worked = round((now - shift.started_at).total_seconds() / 3600, 1)
         shift.save()
+
         profile.is_on_shift = False
         profile.shift_started_at = None
         profile.save()
-        return Response(WorkShiftSerializer(shift).data)
+
+        data = WorkShiftSerializer(shift).data
+        data['summary'] = {
+            'orders_completed': shift.orders_completed,
+            'orders_postponed': shift.orders_postponed,
+            'orders_not_done': shift.orders_not_done,
+            'orders_total': shift.orders_total,
+            'hours_worked': shift.hours_worked,
+            'total_cost': float(shift.total_cost or 0),
+            'odometer_start': shift.odometer_start,
+            'odometer_end': shift.odometer_end,
+            'odometer_km': shift.odometer_km,
+            'gps_km': shift.gps_km,
+            'has_tracker': bool(getattr(master, 'traccar_device', None)) if master else False,
+            'rating': self._master_rating(master),
+            'thanks': 'Спасибо за работу! Хорошего отдыха 👏',
+        }
+        return Response(data)
 
     @action(detail=False, methods=['get'])
     def my_today(self, request):

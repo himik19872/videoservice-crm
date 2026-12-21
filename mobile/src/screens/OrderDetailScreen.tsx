@@ -7,6 +7,7 @@ import {
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
 import api from '../services/api';
+import { requestOpenShift } from '../services/shiftEvents';
 import { useTheme } from '../contexts/ThemeContext';
 import { useOffline, cacheSingleOrder, getCachedOrders } from '../contexts/OfflineContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -485,6 +486,18 @@ const OrderDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         setRequireLateReason(true);
         setCommentModal(true);
         Alert.alert('⚠️ Заявка просрочена', data.error || 'Укажите причину просрочки');
+        return;
+      }
+      // Сервер требует открыть смену — предлагаем открыть
+      if (data?.shift_required) {
+        Alert.alert(
+          '⛔ Смена не открыта',
+          data.error || 'Откройте смену, чтобы приступить к заявке.',
+          [
+            { text: 'Понятно', style: 'cancel' },
+            { text: '▶ Открыть смену', onPress: () => requestOpenShift() },
+          ],
+        );
         return;
       }
       const errMsg = data?.error || 'Не удалось изменить статус';
