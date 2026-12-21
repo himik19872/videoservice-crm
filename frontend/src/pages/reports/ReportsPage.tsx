@@ -31,6 +31,10 @@ const ReportsPage: React.FC = () => {
   const [statData, setStatData] = useState<any>(null);
   const [statLoading, setStatLoading] = useState(false);
   const [statRange, setStatRange] = useState<any>([dayjs().startOf('month'), dayjs()]);
+  // Отчёт по производительности мастеров (заявки + пробег + топливо + деньги)
+  const [perfData, setPerfData] = useState<any>(null);
+  const [perfLoading, setPerfLoading] = useState(false);
+  const [perfRange, setPerfRange] = useState<any>([dayjs().startOf('month'), dayjs()]);
   // Просмотр отчёта
   const [viewReport, setViewReport] = useState<Report | null>(null);
   const [generatingWeekly, setGeneratingWeekly] = useState(false);
@@ -61,6 +65,31 @@ const ReportsPage: React.FC = () => {
   const applyRange = (from: any, to: any) => {
     setStatRange([from, to]);
     fetchStatDetailed(from, to);
+  };
+
+  useEffect(() => {
+    if (activeTab === 'performance' && !perfData) fetchPerformance();
+  }, [activeTab]);
+
+  const fetchPerformance = async (from?: any, to?: any) => {
+    setPerfLoading(true);
+    try {
+      const f = from || (perfRange && perfRange[0]) || dayjs().startOf('month');
+      const t = to || (perfRange && perfRange[1]) || dayjs();
+      const res = await api.get('/masters/performance/', {
+        params: { date_from: dayjs(f).format('YYYY-MM-DD'), date_to: dayjs(t).format('YYYY-MM-DD') },
+      });
+      setPerfData(res.data);
+    } catch (error) {
+      message.error('Ошибка загрузки отчёта по производительности');
+    } finally {
+      setPerfLoading(false);
+    }
+  };
+
+  const applyPerfRange = (from: any, to: any) => {
+    setPerfRange([from, to]);
+    fetchPerformance(from, to);
   };
 
   const DAY_NAMES = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
@@ -273,6 +302,131 @@ const ReportsPage: React.FC = () => {
       </Row>
 
       <Tabs activeKey={activeTab} onChange={setActiveTab} items={[
+        {
+          key: 'performance',
+          label: '🚗 Производительность мастеров',
+          children: (
+            <Spin spinning={perfLoading}>
+              <Card size="small" style={{ marginBottom: 16 }}>
+                <Space wrap>
+                  <Text strong>Период:</Text>
+                  <RangePicker
+                    value={perfRange}
+                    onChange={(v) => { if (v && v[0] && v[1]) applyPerfRange(v[0], v[1]); }}
+                    format="DD.MM.YYYY"
+                    allowClear={false}
+                  />
+                  <Button onClick={() => applyPerfRange(dayjs(), dayjs())}>Сегодня</Button>
+                  <Button onClick={() => applyPerfRange(dayjs().subtract(6, 'day'), dayjs())}>7 дней</Button>
+                  <Button onClick={() => applyPerfRange(dayjs().startOf('month'), dayjs())}>Этот месяц</Button>
+                  <Button onClick={() => applyPerfRange(
+                    dayjs().subtract(1, 'month').startOf('month'),
+                    dayjs().subtract(1, 'month').endOf('month'),
+                  )}>Прошлый месяц</Button>
+                  <Button icon={<ReloadOutlined />} onClick={() => fetchPerformance()} />
+                </Space>
+              </Card>
+
+              {perfData && (
+                <>
+                  <Row gutter={12} style={{ marginBottom: 16 }}>
+                    <Col span={4}><Card size="small"><Statistic title="Закрыто заявок" value={perfData.totals?.closed_orders ?? 0} /></Card></Col>
+                    <Col span={4}><Card size="small"><Statistic title="В срок" value={perfData.totals?.on_time_percent ?? 0} suffix="%" valueStyle={{ color: '#3f8600' }} /></Card></Col>
+                    <Col span={4}><Card size="small"><Statistic title="Пробег" value={perfData.totals?.distance_km ?? 0} suffix="км" precision={1} /></Card></Col>
+                    <Col span={4}><Card size="small"><Statistic title="Топливо" value={perfData.totals?.fuel_liters ?? 0} suffix="л" precision={1} /></Card></Col>
+                    <Col span={4}><Card size="small"><Statistic title="Стоимость топлива" value={perfData.totals?.fuel_cost ?? 0} suffix="₽" precision={0} /></Card></Col>
+                    <Col span={4}><Card size="small"><Statistic title="Принято денег" value={perfData.totals?.paid_total ?? 0} suffix="₽" precision={0} /></Card></Col>
+                  </Row>
+
+                  <Table
+                    dataSource={perfData.rows || []}
+                    rowKey="master_id"
+                    size="small"
+                    pagination={false}
+                    scroll={{ x: 1700 }}
+                    summary={() => (
+                      <Table.Summary.Row>
+                        <Table.Summary.Cell index={0} colSpan={2}><Text strong>Итого</Text></Table.Summary.Cell>
+                        <Table.Summary.Cell index={2}><Text strong>{perfData.totals?.closed_orders ?? 0}</Text></Table.Summary.Cell>
+                        <Table.Summary.Cell index={3}>{perfData.totals?.in_work ?? 0}</Table.Summary.Cell>
+                        <Table.Summary.Cell index={4}>{perfData.totals?.on_time_percent != null ? `${perfData.totals.on_time_percent}%` : '—'}</Table.Summary.Cell>
+                        <Table.Summary.Cell index={5}>—</Table.Summary.Cell>
+                        <Table.Summary.Cell index={6}><Text strong>{Number(perfData.totals?.distance_km || 0).toFixed(1)}</Text></Table.Summary.Cell>
+                        <Table.Summary.Cell index={7}>{Number(perfData.totals?.fuel_liters || 0).toFixed(1)}</Table.Summary.Cell>
+                        <Table.Summary.Cell index={8}>{Number(perfData.totals?.fuel_cost || 0).toLocaleString('ru-RU')} ₽</Table.Summary.Cell>
+                        <Table.Summary.Cell index={9}>{Number(perfData.totals?.cash_total || 0).toLocaleString('ru-RU')} ₽</Table.Summary.Cell>
+                        <Table.Summary.Cell index={10}>{Number(perfData.totals?.card_total || 0).toLocaleString('ru-RU')} ₽</Table.Summary.Cell>
+                        <Table.Summary.Cell index={11}>{Number(perfData.totals?.cash_on_hand || 0).toLocaleString('ru-RU')} ₽</Table.Summary.Cell>
+                        <Table.Summary.Cell index={12}>{Number(perfData.totals?.cost_total || 0).toLocaleString('ru-RU')} ₽</Table.Summary.Cell>
+                      </Table.Summary.Row>
+                    )}
+                    columns={[
+                      {
+                        title: 'Мастер', dataIndex: 'master_name', key: 'name', fixed: 'left', width: 200,
+                        render: (v: string, r: any) => <Link to={`/masters/${r.master_id}`}>{v}</Link>,
+                      },
+                      { title: 'Район', dataIndex: 'region', key: 'region', width: 130 },
+                      {
+                        title: 'Закрыто', dataIndex: 'closed_orders', key: 'closed', width: 90,
+                        sorter: (a: any, b: any) => a.closed_orders - b.closed_orders,
+                        render: (v: number, r: any) => (
+                          <span>
+                            <Text strong>{v}</Text>
+                            {r.in_work > 0 && <Tag color="orange" style={{ marginLeft: 4 }}>{r.in_work} в работе</Tag>}
+                          </span>
+                        ),
+                      },
+                      { title: 'В работе', dataIndex: 'in_work', key: 'in_work', width: 90 },
+                      {
+                        title: 'В срок, %', dataIndex: 'on_time_percent', key: 'ontime', width: 110,
+                        sorter: (a: any, b: any) => (a.on_time_percent || 0) - (b.on_time_percent || 0),
+                        render: (v: number | null) => v == null ? '—' : (
+                          <Progress percent={v} size="small" format={() => `${v}%`} />
+                        ),
+                      },
+                      {
+                        title: 'Ср. ч', dataIndex: 'avg_completion_hours', key: 'hours', width: 80,
+                        render: (v: number | null) => v ?? '—',
+                      },
+                      {
+                        title: 'Пробег, км', dataIndex: 'distance_km', key: 'km', width: 100,
+                        sorter: (a: any, b: any) => a.distance_km - b.distance_km,
+                        render: (v: number) => Number(v || 0).toFixed(1),
+                      },
+                      {
+                        title: 'Топливо, л', dataIndex: 'fuel_liters', key: 'liters', width: 100,
+                        render: (v: number) => Number(v || 0).toFixed(1),
+                      },
+                      {
+                        title: 'Топливо, ₽', dataIndex: 'fuel_cost', key: 'fuelcost', width: 110,
+                        sorter: (a: any, b: any) => a.fuel_cost - b.fuel_cost,
+                        render: (v: number) => `${Number(v || 0).toLocaleString('ru-RU')} ₽`,
+                      },
+                      {
+                        title: 'Наличные, ₽', dataIndex: 'cash_total', key: 'cash', width: 120,
+                        render: (v: number) => `${Number(v || 0).toLocaleString('ru-RU')} ₽`,
+                      },
+                      {
+                        title: 'На карту, ₽', dataIndex: 'card_total', key: 'card', width: 120,
+                        render: (v: number) => `${Number(v || 0).toLocaleString('ru-RU')} ₽`,
+                      },
+                      {
+                        title: 'На руках, ₽', dataIndex: 'cash_on_hand', key: 'onhand', width: 120,
+                        render: (v: number) => v > 0
+                          ? <Text type="danger">{Number(v).toLocaleString('ru-RU')} ₽</Text>
+                          : '—',
+                      },
+                      {
+                        title: 'Сумма заявок, ₽', dataIndex: 'cost_total', key: 'cost', width: 130,
+                        render: (v: number) => `${Number(v || 0).toLocaleString('ru-RU')} ₽`,
+                      },
+                    ]}
+                  />
+                </>
+              )}
+            </Spin>
+          ),
+        },
         {
           key: 'stats',
           label: '📈 Статистика и сроки',

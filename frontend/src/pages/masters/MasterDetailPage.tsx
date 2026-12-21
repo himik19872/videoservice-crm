@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Typography, Card, Descriptions, Tag, Space, Button, Divider, Form, Input, Select, Switch, message, Spin, Popconfirm, Row, Col, Statistic, Table, Modal, InputNumber, Tabs, DatePicker, Avatar } from 'antd';
+import { Typography, Card, Descriptions, Tag, Space, Button, Divider, Form, Input, Select, Switch, message, Spin, Popconfirm, Row, Col, Statistic, Table, Modal, InputNumber, Tabs, DatePicker, Avatar, Segmented } from 'antd';
 import { ArrowLeftOutlined, EditOutlined, DeleteOutlined, SaveOutlined, CloseOutlined, BarChartOutlined, ReloadOutlined, AimOutlined, ToolOutlined, ShopOutlined, ExportOutlined, ImportOutlined, CheckCircleOutlined, WarningOutlined, SendOutlined, QrcodeOutlined, KeyOutlined, UserOutlined } from '@ant-design/icons';
 import { QRCodeSVG } from 'qrcode.react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -10,7 +10,7 @@ import MasterMap from '../../components/MasterMap';
 import MasterTrackMap from '../../components/MasterTrackMap';
 import dayjs from 'dayjs';
 
-const { Title } = Typography;
+const { Title, Text } = Typography;
 
 /** Названия типов заявок для статистики */
 const ORDER_TYPE_LABELS: Record<string, string> = {
@@ -72,6 +72,13 @@ const MasterDetailPage: React.FC = () => {
   const [mileagePeriod, setMileagePeriod] = useState<'day' | 'week' | 'month'>('week');
   const [mileageDate, setMileageDate] = useState<string>(dayjs().format('YYYY-MM-DD'));
 
+  // История заявок мастера
+  const [historyPeriod, setHistoryPeriod] = useState<'day' | 'week' | 'month' | 'year' | 'all' | 'custom'>('month');
+  const [historyRange, setHistoryRange] = useState<any>(null);
+  const [historyStatus, setHistoryStatus] = useState<'all' | 'done' | 'active' | 'cancelled'>('all');
+  const [history, setHistory] = useState<any>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+
   useEffect(() => {
     fetchMaster();
     fetchRegions();
@@ -82,6 +89,33 @@ const MasterDetailPage: React.FC = () => {
   useEffect(() => {
     fetchStats(statsRange);
   }, [id, statsRange]);
+
+  useEffect(() => {
+    fetchHistory();
+  }, [id, historyPeriod, historyStatus, historyRange]);
+
+  const fetchHistory = async () => {
+    setHistoryLoading(true);
+    try {
+      const params: any = { status: historyStatus };
+      if (historyPeriod === 'custom') {
+        if (historyRange && historyRange[0] && historyRange[1]) {
+          params.date_from = historyRange[0].format('YYYY-MM-DD');
+          params.date_to = historyRange[1].format('YYYY-MM-DD');
+        } else {
+          params.period = 'month';
+        }
+      } else {
+        params.period = historyPeriod;
+      }
+      const res = await api.get(`/masters/${id}/orders/`, { params });
+      setHistory(res.data);
+    } catch (e) {
+      /* истории может не быть */
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
 
   const fetchMileage = async (period: 'day' | 'week' | 'month', date?: string, sync = false) => {
     setMileageLoading(true);
@@ -418,7 +452,7 @@ const MasterDetailPage: React.FC = () => {
                     </Form.Item>
                   </Col>
                 </Row>
-                <Divider orientation="left" style={{ fontSize: 12, margin: '8px 0' }}>🚗 Автомобиль и топливо</Divider>
+                <Divider titlePlacement="start" style={{ fontSize: 12, margin: '8px 0' }}>🚗 Автомобиль и топливо</Divider>
                 <Row gutter={16}>
                   <Col span={12}>
                     <Form.Item name="vehicle_name" label="Автомобиль">
@@ -588,6 +622,28 @@ const MasterDetailPage: React.FC = () => {
                   ))}
                 </div>
               )}
+
+              <Row gutter={[12, 12]} style={{ marginTop: 8 }}>
+                <Col span={12}>
+                  <Statistic title="💵 Наличные за период" value={stats.cash_total ?? 0} suffix="₽" precision={2} valueStyle={{ color: '#3f8600' }} />
+                </Col>
+                <Col span={12}>
+                  <Statistic title="💳 На карту за период" value={stats.card_total ?? 0} suffix="₽" precision={2} valueStyle={{ color: '#1677ff' }} />
+                </Col>
+              </Row>
+
+              <Divider style={{ margin: '12px 0' }}>Пробег и топливо за период</Divider>
+              <Row gutter={[12, 12]}>
+                <Col span={8}>
+                  <Statistic title="Пробег" value={stats.distance_km ?? 0} suffix="км" precision={1} />
+                </Col>
+                <Col span={8}>
+                  <Statistic title="Топливо" value={stats.fuel_liters ?? 0} suffix="л" precision={2} />
+                </Col>
+                <Col span={8}>
+                  <Statistic title="Стоимость топлива" value={stats.fuel_cost ?? 0} suffix="₽" precision={2} />
+                </Col>
+              </Row>
 
               <Divider style={{ margin: '12px 0' }}>По типам (создано за период)</Divider>
               <Descriptions size="small" column={2}>
@@ -822,6 +878,117 @@ const MasterDetailPage: React.FC = () => {
           </Button>
         </Col>
       </Row>
+
+      {/* История заявок мастера */}
+      <Card
+        style={{ marginTop: 16 }}
+        title={<span>📋 История заявок мастера</span>}
+        size="small"
+        extra={
+          <Space wrap>
+            <Segmented
+              size="small"
+              value={historyPeriod}
+              onChange={(v) => setHistoryPeriod(v as any)}
+              options={[
+                { value: 'day', label: 'День' },
+                { value: 'week', label: 'Неделя' },
+                { value: 'month', label: 'Месяц' },
+                { value: 'year', label: 'Год' },
+                { value: 'all', label: 'Все' },
+                { value: 'custom', label: 'Период' },
+              ]}
+            />
+            {historyPeriod === 'custom' && (
+              <DatePicker.RangePicker
+                size="small"
+                value={historyRange}
+                onChange={(v) => setHistoryRange(v)}
+                format="DD.MM.YYYY"
+              />
+            )}
+            <Select
+              size="small"
+              value={historyStatus}
+              style={{ width: 140 }}
+              onChange={(v) => setHistoryStatus(v)}
+              options={[
+                { value: 'all', label: 'Все статусы' },
+                { value: 'done', label: 'Закрытые' },
+                { value: 'active', label: 'В работе' },
+                { value: 'cancelled', label: 'Отменённые' },
+              ]}
+            />
+            <Button size="small" icon={<ReloadOutlined />} loading={historyLoading} onClick={fetchHistory} />
+          </Space>
+        }
+      >
+        <Row gutter={12} style={{ marginBottom: 8 }}>
+          <Col span={6}><Statistic title="Заявок" value={history?.count ?? 0} /></Col>
+          <Col span={6}><Statistic title="Период" value={history?.period ? `${dayjs(history.period.date_from).format('DD.MM.YY')} — ${dayjs(history.period.date_to).format('DD.MM.YY')}` : '—'} valueStyle={{ fontSize: 14 }} /></Col>
+          <Col span={6}><Statistic title="Сумма по заявкам" value={history?.total_cost ?? 0} suffix="₽" precision={2} /></Col>
+          <Col span={6}><Statistic title="Оплачено" value={history?.total_paid ?? 0} suffix="₽" precision={2} valueStyle={{ color: '#3f8600' }} /></Col>
+        </Row>
+        <Table
+          dataSource={history?.items || []}
+          rowKey="id"
+          size="small"
+          loading={historyLoading}
+          pagination={{ pageSize: 20, showSizeChanger: false }}
+          locale={{ emptyText: 'Заявок за период нет' }}
+          onRow={(r) => ({
+            onClick: () => navigate(`/orders/${r.id}`),
+            style: { cursor: 'pointer' },
+          })}
+          columns={[
+            {
+              title: '№', dataIndex: 'number', key: 'number', width: 130,
+              render: (v: string, r: any) => (
+                <a onClick={(e) => { e.stopPropagation(); navigate(`/orders/${r.id}`); }}>{v}</a>
+              ),
+            },
+            { title: 'Создана', dataIndex: 'created_at_display', key: 'created', width: 140 },
+            { title: 'Тип', dataIndex: 'order_type_display', key: 'type', width: 150 },
+            {
+              title: 'Клиент', dataIndex: 'client_name', key: 'client',
+              render: (v: string, r: any) => (
+                <span>
+                  {v || '—'}
+                  {r.phone ? <div style={{ fontSize: 11, color: '#8c8c8c' }}>{r.phone}</div> : null}
+                </span>
+              ),
+            },
+            { title: 'Адрес', dataIndex: 'address', key: 'address', ellipsis: true },
+            {
+              title: 'Статус', dataIndex: 'status_display', key: 'status', width: 130,
+              render: (v: string, r: any) => {
+                const color = r.status === 'confirmed' ? 'green'
+                  : r.status === 'completed' ? 'cyan'
+                  : r.status === 'cancelled' ? 'default'
+                  : 'orange';
+                return (
+                  <span>
+                    <Tag color={color}>{v}</Tag>
+                    {r.is_problem && <Tag color="red">проблемная</Tag>}
+                    {r.on_time === false && <Tag color="volcano">просрочена</Tag>}
+                  </span>
+                );
+              },
+            },
+            { title: 'Закрыта', dataIndex: 'completed_at_display', key: 'done', width: 140, render: (v: string) => v || '—' },
+            {
+              title: 'Стоимость', dataIndex: 'cost', key: 'cost', width: 110,
+              render: (v: number) => v ? `${Number(v).toLocaleString('ru-RU')} ₽` : '—',
+            },
+            {
+              title: 'Оплачено', dataIndex: 'paid', key: 'paid', width: 110,
+              render: (v: number, r: any) => (
+                v ? <Text type={r.is_paid ? 'success' : undefined}>{Number(v).toLocaleString('ru-RU')} ₽</Text> : '—'
+              ),
+            },
+          ]}
+        />
+      </Card>
 
       {/* Модал: выдача материала */}
       <Modal title="Выдать материал мастеру" open={issueModal} onCancel={() => setIssueModal(false)} width={650} footer={null}>

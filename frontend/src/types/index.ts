@@ -332,6 +332,44 @@ export interface MasterStats {
   by_type: Record<string, number>;
   month: string;
   period?: { date_from: string; date_to: string };
+  // Пробег, топливо и разбивка денег
+  distance_km?: number;
+  app_distance_km?: number;
+  fuel_liters?: number;
+  fuel_cost?: number;
+  fuel_consumption?: number;
+  fuel_price?: number;
+  fuel_type?: string;
+  cash_total?: number;
+  card_total?: number;
+}
+
+/** Строка отчёта по производительности мастеров */
+export interface MasterPerformanceRow {
+  master_id: number;
+  master_name: string;
+  region: string;
+  vehicle_name: string;
+  fuel_type: string;
+  fuel_consumption: number;
+  fuel_price: number;
+  created_orders: number;
+  closed_orders: number;
+  confirmed_orders: number;
+  in_work: number;
+  overdue_now: number;
+  on_time: number;
+  late: number;
+  on_time_percent: number | null;
+  avg_completion_hours: number | null;
+  cost_total: number;
+  paid_total: number;
+  cash_total: number;
+  card_total: number;
+  cash_on_hand: number;
+  distance_km: number;
+  fuel_liters: number;
+  fuel_cost: number;
 }
 
 export interface Master {

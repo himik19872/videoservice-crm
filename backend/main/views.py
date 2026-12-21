@@ -686,6 +686,21 @@ class MasterViewSet(viewsets.ModelViewSet):
             helpers=master.user, created_at__date__range=(d_from, d_to)
         ).count()
 
+        # ── Пробег и топливо за период ───────────────────────────────
+        from .models import MasterDailyMileage
+        mileage_agg = MasterDailyMileage.objects.filter(
+            master=master, date__gte=d_from, date__lte=d_to,
+        ).aggregate(
+            km=Sum('distance_km'), app_km=Sum('app_distance_km'),
+            liters=Sum('fuel_liters'), cost=Sum('fuel_cost'),
+        )
+        distance_km = round(float(mileage_agg['km'] or 0), 2)
+        app_distance_km = round(float(mileage_agg['app_km'] or 0), 2)
+        fuel_liters = round(float(mileage_agg['liters'] or 0), 2)
+        fuel_cost = round(float(mileage_agg['cost'] or 0), 2)
+        cash_total = round(float(payments_by_method.get('cash', 0) or 0), 2)
+        card_total = round(paid_total - cash_total, 2)
+
         closed_count = len(closed)
         return Response({
             'master_id': master.id,
@@ -713,6 +728,337 @@ class MasterViewSet(viewsets.ModelViewSet):
             'cash_submitted': round(cash_submitted, 2),  # сдано в кассу за период
             'cash_submitted_count': cash_submitted_count,
             'by_type': by_type,
+            # Пробег, топливо и разбивка денег по способам оплаты
+            'distance_km': distance_km,
+            'app_distance_km': app_distance_km,
+            'fuel_liters': fuel_liters,
+            'fuel_cost': fuel_cost,
+            'fuel_consumption': float(master.fuel_consumption or 0),
+            'fuel_price': float(master.fuel_price or 0),
+            'fuel_type': master.get_fuel_type_display(),
+            'cash_total': cash_total,   # наличные за период
+            'card_total': card_total,   # карта / безнал за период
+        })
+
+    @action(detail=True, methods=['get'])
+    def orders(self, request, pk=None):
+        """История заявок мастера за период (кликабельные строки в карточке).
+
+        Параметры: ?period=day|week|month|prev_month|year|all
+                    ?date_from=&date_to= (произвольный период)
+                    ?date=YYYY-MM-DD (опорная дата), ?status=all|done|active
+        """
+        from datetime import date as _date, timedelta
+        from django.utils.dateparse import parse_date
+        from . import sla as sla_module
+
+        master = self.get_object()
+        today = timezone.localdate()
+        period = (request.query_params.get('period') or '').strip()
+        date_from = (request.query_params.get('date_from') or '').strip()
+        date_to = (request.query_params.get('date_to') or '').strip()
+        base = parse_date(request.query_params.get('date') or '') or today
+
+        if not date_from and not date_to:
+            if period == 'day':
+                d_from = d_to = base
+            elif period == 'week':
+                d_from, d_to = base - timedelta(days=6), base
+            elif period == 'month':
+                d_from, d_to = base.replace(day=1), base
+            elif period == 'prev_month':
+                first = base.replace(day=1)
+                d_to = first - timedelta(days=1)
+                d_from = d_to.replace(day=1)
+            elif period == 'year':
+                d_from, d_to = base.replace(month=1, day=1), base
+            elif period == 'all':
+                d_from, d_to = _date(2020, 1, 1), base
+            else:
+                d_from, d_to = base.replace(day=1), base
+        else:
+            d_from = parse_date(date_from) or today.replace(day=1)
+            d_to = parse_date(date_to) or today
+        if d_to < d_from:
+            d_from, d_to = d_to, d_from
+
+        DONE = sla_module.DONE_STATUSES
+        qs = Order.objects.filter(
+            master=master, created_at__date__range=(d_from, d_to),
+        ).select_related('client').prefetch_related('payments')
+        status_filter = (request.query_params.get('status') or 'all').strip()
+        if status_filter == 'done':
+            qs = qs.filter(status__in=DONE)
+        elif status_filter == 'active':
+            qs = qs.filter(status__in=sla_module.ACTIVE_STATUSES)
+        elif status_filter == 'cancelled':
+            qs = qs.filter(status='cancelled')
+
+        total = qs.count()
+        items = []
+        total_cost = 0.0
+        total_paid = 0.0
+        for o in qs.order_by('-created_at')[:500]:
+            finished = o.confirmed_at or o.completed_at
+            on_time = None
+            if o.sla_due_at and finished:
+                on_time = finished <= o.sla_due_at
+            paid = 0.0
+            for p in o.payments.all():
+                if p.is_received:
+                    paid += float(p.amount or 0)
+            total_cost += float(o.cost or 0)
+            total_paid += paid
+            items.append({
+                'id': o.id,
+                'number': o.number,
+                'order_type': o.order_type,
+                'order_type_display': o.get_order_type_display(),
+                'status': o.status,
+                'status_display': o.get_status_display(),
+                'is_done': o.status in DONE,
+                'client_id': o.client_id,
+                'client_name': o.client.name if o.client_id else '',
+                'phone': o.client.phone if o.client_id else '',
+                'address': o.address or (o.client.address if o.client_id else ''),
+                'description': (o.description or '')[:200],
+                'cost': float(o.cost or 0),
+                'paid': round(paid, 2),
+                'is_paid': bool(o.is_paid),
+                'is_problem': bool(o.is_problem),
+                'on_time': on_time,
+                'created_at': o.created_at.isoformat(),
+                'created_at_display': timezone.localtime(o.created_at).strftime('%d.%m.%Y %H:%M'),
+                'completed_at_display': (
+                    timezone.localtime(finished).strftime('%d.%m.%Y %H:%M') if finished else ''
+                ),
+                'sla_due_display': (
+                    timezone.localtime(o.sla_due_at).strftime('%d.%m.%Y %H:%M')
+                    if o.sla_due_at else ''
+                ),
+            })
+
+        return Response({
+            'master_id': master.id,
+            'master_name': str(master),
+            'period': {'date_from': d_from.isoformat(), 'date_to': d_to.isoformat()},
+            'status': status_filter,
+            'count': total,
+            'total_cost': round(total_cost, 2),
+            'total_paid': round(total_paid, 2),
+            'items': items,
+        })
+
+    @action(detail=False, methods=['get'])
+    def performance(self, request):
+        """Отчёт по производительности: сравнение мастеров за период.
+
+        Заявки (закрыто, в работе, в срок), пробег, топливо, деньги
+        (наличные / карта), стоимость закрытых заявок.
+        Параметры: ?period=day|week|month|prev_month|year|all,
+                    ?date_from=&date_to=,
+                    ?date=YYYY-MM-DD
+        """
+        from datetime import date as _date, timedelta
+        from django.utils.dateparse import parse_date
+        from . import sla as sla_module
+        from .models import MasterDailyMileage
+        from .permissions import is_executor, region_scope
+
+        today = timezone.localdate()
+        period = (request.query_params.get('period') or '').strip()
+        date_from = (request.query_params.get('date_from') or '').strip()
+        date_to = (request.query_params.get('date_to') or '').strip()
+        base = parse_date(request.query_params.get('date') or '') or today
+
+        if not date_from and not date_to:
+            if period == 'day':
+                d_from = d_to = base
+            elif period == 'week':
+                d_from, d_to = base - timedelta(days=6), base
+            elif period == 'month':
+                d_from, d_to = base.replace(day=1), base
+            elif period == 'prev_month':
+                first = base.replace(day=1)
+                d_to = first - timedelta(days=1)
+                d_from = d_to.replace(day=1)
+            elif period == 'year':
+                d_from, d_to = base.replace(month=1, day=1), base
+            elif period == 'all':
+                d_from, d_to = _date(2020, 1, 1), base
+            else:
+                d_from, d_to = base.replace(day=1), base
+        else:
+            d_from = parse_date(date_from) or today.replace(day=1)
+            d_to = parse_date(date_to) or today
+        if d_to < d_from:
+            d_from, d_to = d_to, d_from
+
+        DONE = sla_module.DONE_STATUSES
+        ACTIVE = sla_module.ACTIVE_STATUSES
+        cfg = sla_module.get_config()
+        now = timezone.now()
+
+        region = region_scope(request.user)
+        masters_qs = Master.objects.select_related('user', 'region').all()
+        if is_executor(request.user):
+            try:
+                masters_qs = masters_qs.filter(id=request.user.master_profile.id)
+            except Master.DoesNotExist:
+                masters_qs = Master.objects.none()
+        elif region:
+            masters_qs = masters_qs.filter(region=region)
+
+        rows = {}
+        for m in masters_qs:
+            rows[m.id] = {
+                'master_id': m.id,
+                'master_name': m.user.get_full_name() or m.user.username,
+                'region': m.region.name if m.region_id else '',
+                'vehicle_name': m.vehicle_name or '',
+                'fuel_type': m.get_fuel_type_display(),
+                'fuel_consumption': float(m.fuel_consumption or 0),
+                'fuel_price': float(m.fuel_price or 0),
+                'created_orders': 0,
+                'closed_orders': 0,
+                'confirmed_orders': 0,
+                'in_work': 0,
+                'overdue_now': 0,
+                'on_time': 0,
+                'late': 0,
+                'cost_total': 0.0,
+                'distance_km': 0.0,
+                'fuel_liters': 0.0,
+                'fuel_cost': 0.0,
+                'cash_total': 0.0,
+                'card_total': 0.0,
+                'paid_total': 0.0,
+                'cash_on_hand': 0.0,
+                '_hours': [],
+            }
+
+        # Создано за период
+        for mid, cnt in Order.objects.filter(
+            created_at__date__range=(d_from, d_to), master__isnull=False,
+        ).values_list('master_id').annotate(cnt=Count('id')):
+            if mid in rows:
+                rows[mid]['created_orders'] = cnt
+
+        # Закрытые за период (по дате завершения/подтверждения)
+        done_qs = Order.objects.filter(status__in=DONE).filter(
+            Q(completed_at__date__range=(d_from, d_to)) |
+            Q(confirmed_at__date__range=(d_from, d_to))
+        ).select_related('master')
+        for o in done_qs:
+            if not o.master_id or o.master_id not in rows:
+                continue
+            finished = o.confirmed_at or o.completed_at
+            if not finished:
+                continue
+            if not (d_from <= timezone.localtime(finished).date() <= d_to):
+                continue
+            row = rows[o.master_id]
+            row['closed_orders'] += 1
+            if o.confirmed_at:
+                row['confirmed_orders'] += 1
+            row['cost_total'] += float(o.cost or 0)
+            if o.sla_due_at:
+                if finished <= o.sla_due_at:
+                    row['on_time'] += 1
+                else:
+                    row['late'] += 1
+            if o.created_at:
+                row['_hours'].append(
+                    sla_module.working_hours_between(o.created_at, finished, cfg)
+                )
+
+        # В работе сейчас / просрочено сейчас
+        for o in Order.objects.filter(status__in=ACTIVE).select_related('master'):
+            if not o.master_id or o.master_id not in rows:
+                continue
+            rows[o.master_id]['in_work'] += 1
+            if sla_module.sla_state(o, now, cfg) == 'overdue':
+                rows[o.master_id]['overdue_now'] += 1
+
+        # Пробег и топливо
+        for mid, km, liters, cost in MasterDailyMileage.objects.filter(
+            date__gte=d_from, date__lte=d_to,
+        ).values_list('master_id').annotate(
+            km=Sum('distance_km'), liters=Sum('fuel_liters'), cost=Sum('fuel_cost'),
+        ):
+            if mid in rows:
+                rows[mid]['distance_km'] = round(float(km or 0), 2)
+                rows[mid]['fuel_liters'] = round(float(liters or 0), 2)
+                rows[mid]['fuel_cost'] = round(float(cost or 0), 2)
+
+        # Деньги за период (по дате оплаты)
+        pay_qs = Payment.objects.filter(
+            is_received=True, paid_at__date__range=(d_from, d_to),
+        ).values_list('payment_method', 'order__master_id', 'collected_by_master_id', 'amount')
+        for method, order_mid, collected_mid, amount in pay_qs:
+            mid = order_mid or collected_mid
+            if not mid or mid not in rows:
+                continue
+            amt = float(amount or 0)
+            rows[mid]['paid_total'] += amt
+            if method == 'cash':
+                rows[mid]['cash_total'] += amt
+            else:
+                rows[mid]['card_total'] += amt
+
+        # Наличные на руках сейчас
+        for mid, s in MasterCashDebt.objects.filter(
+            is_paid_to_office=False,
+        ).values_list('master_id').annotate(s=Sum('amount')):
+            if mid in rows:
+                rows[mid]['cash_on_hand'] = round(float(s or 0), 2)
+
+        result = []
+        for row in rows.values():
+            hours = row.pop('_hours')
+            row['avg_completion_hours'] = round(sum(hours) / len(hours), 1) if hours else None
+            total_sla = row['on_time'] + row['late']
+            row['on_time_percent'] = (
+                round(row['on_time'] / total_sla * 100, 1) if total_sla else None
+            )
+            row['cost_total'] = round(row['cost_total'], 2)
+            row['paid_total'] = round(row['paid_total'], 2)
+            row['cash_total'] = round(row['cash_total'], 2)
+            row['card_total'] = round(row['card_total'], 2)
+            result.append(row)
+
+        result.sort(key=lambda r: (-r['closed_orders'], r['master_name']))
+
+        def _sum(key):
+            return round(sum(float(r.get(key) or 0) for r in result), 2)
+
+        total_on_time = sum(r['on_time'] for r in result)
+        total_late = sum(r['late'] for r in result)
+
+        return Response({
+            'period': {'date_from': d_from.isoformat(), 'date_to': d_to.isoformat()},
+            'rows': result,
+            'totals': {
+                'masters': len(result),
+                'created_orders': sum(r['created_orders'] for r in result),
+                'closed_orders': sum(r['closed_orders'] for r in result),
+                'in_work': sum(r['in_work'] for r in result),
+                'overdue_now': sum(r['overdue_now'] for r in result),
+                'on_time': total_on_time,
+                'late': total_late,
+                'on_time_percent': (
+                    round(total_on_time / (total_on_time + total_late) * 100, 1)
+                    if (total_on_time + total_late) else None
+                ),
+                'cost_total': _sum('cost_total'),
+                'paid_total': _sum('paid_total'),
+                'cash_total': _sum('cash_total'),
+                'card_total': _sum('card_total'),
+                'cash_on_hand': _sum('cash_on_hand'),
+                'distance_km': _sum('distance_km'),
+                'fuel_liters': _sum('fuel_liters'),
+                'fuel_cost': _sum('fuel_cost'),
+            },
         })
 
     @action(detail=True, methods=['post'])
