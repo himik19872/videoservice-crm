@@ -666,7 +666,7 @@ class OrderSerializer(serializers.ModelSerializer):
         return [{'id': u.id, 'username': u.username, 'full_name': u.get_full_name() or u.username} for u in obj.helpers.all()]
 
     def get_issue_orders(self, obj):
-        issue_orders = obj.issue_orders.prefetch_related('items__inventory_item').all()
+        issue_orders = obj.issue_orders.all()
         result = []
         for io in issue_orders:
             result.append({
@@ -696,7 +696,7 @@ class OrderSerializer(serializers.ModelSerializer):
 
     def get_inventory_debts(self, obj):
         """Долги мастера по оборудованию (старое/сломанное к возврату)"""
-        debts = obj.inventory_debts.select_related('master__user').all()
+        debts = obj.inventory_debts.all()
         return [{
             'id': d.id,
             'master_id': d.master_id,
@@ -715,7 +715,7 @@ class OrderSerializer(serializers.ModelSerializer):
 
     def get_used_materials(self, obj):
         """Материалы, использованные в заявке (OrderMaterial — со склада и из ЗИП)"""
-        materials = obj.ordermaterial_set.select_related('item').all()
+        materials = obj.ordermaterial_set.all()
         return [{
             'id': om.id,
             'inventory_item_id': om.item_id,
@@ -733,17 +733,21 @@ class OrderSerializer(serializers.ModelSerializer):
 
     def _get_client_entrance(self, obj):
         """Находит подъезд клиента: сначала через client.entrance, потом через building + номер."""
+        if hasattr(obj, '_entrance_cache'):
+            return obj._entrance_cache
+        entrance = None
         if obj.client and obj.client.entrance:
-            return obj.client.entrance
-        if obj.client and obj.client.building and obj.entrance:
+            entrance = obj.client.entrance
+        elif obj.client and obj.client.building and obj.entrance:
             try:
-                return BuildingEntrance.objects.get(
+                entrance = BuildingEntrance.objects.get(
                     building=obj.client.building,
                     number=int(obj.entrance)
                 )
             except (ValueError, BuildingEntrance.DoesNotExist):
-                pass
-        return None
+                entrance = None
+        obj._entrance_cache = entrance
+        return entrance
 
     def get_entrance_ip(self, obj):
         e = self._get_client_entrance(obj)

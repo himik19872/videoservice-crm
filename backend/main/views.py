@@ -686,7 +686,9 @@ class ClientViewSet(viewsets.ModelViewSet):
     search_fields = ['name', 'phone', 'email', 'address', 'inn', 'apartment', 'personal_account_number']
 
     def get_queryset(self):
-        queryset = Client.objects.all()
+        queryset = Client.objects.select_related(
+            'region', 'building', 'entrance', 'management_company', 'tariff',
+        )
         user = self.request.user
 
         # Фильтр по источнику
@@ -1322,7 +1324,26 @@ class OrderViewSet(viewsets.ModelViewSet):
         return Response({'count': total, 'orders': items})
 
     def get_queryset(self):
-        queryset = Order.objects.all()
+        from django.db.models import Prefetch
+        queryset = Order.objects.select_related(
+            'client', 'client__building', 'client__entrance', 'master__user',
+            'region', 'equipment', 'building',
+            'building_entrance__building__management_company_fk',
+            'management_company', 'problem_by', 'control_by', 'controller',
+            'postponed_by', 'created_by', 'confirmed_by', 'parent_order',
+        ).prefetch_related(
+            'helpers',
+            Prefetch('media', queryset=OrderMedia.objects.select_related('uploaded_by')),
+            Prefetch('history', queryset=OrderHistory.objects.select_related('changed_by')),
+            'estimates', 'linked_orders',
+            Prefetch('issue_orders',
+                     queryset=IssueOrder.objects.select_related('master__user')
+                     .prefetch_related('items__inventory_item')),
+            Prefetch('inventory_debts',
+                     queryset=MasterInventoryDebt.objects.select_related(
+                         'master__user', 'submitted_by', 'accepted_by')),
+            Prefetch('ordermaterial_set', queryset=OrderMaterial.objects.select_related('item')),
+        )
         user = self.request.user
 
         if not user.is_authenticated:
@@ -3220,7 +3241,7 @@ class BuildingViewSet(viewsets.ModelViewSet):
         return BuildingSerializer
 
     def get_queryset(self):
-        queryset = Building.objects.all()
+        queryset = Building.objects.select_related('region', 'management_company_fk')
         user = self.request.user
 
         # Дома своего района видят только мастера/монтажники

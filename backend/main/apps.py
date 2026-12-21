@@ -62,6 +62,10 @@ def _start_telegram_poller():
 
         while True:
             try:
+                # Бот не настроен/выключен — не крутим цикл вхолостую (100% CPU)
+                if not tg.get_token():
+                    time.sleep(30)
+                    continue
                 updates = tg.poll_updates()
                 for update in updates:
                     msg = update.get('message')
@@ -72,6 +76,9 @@ def _start_telegram_poller():
                         chat.get('id'), chat.get('username', '') or '',
                         msg.get('text') or '',
                     )
+                # Пустой ответ без long-polling (ошибка сети) — пауза, иначе busy-loop
+                if not updates:
+                    time.sleep(2)
             except Exception as e:
                 print('[Telegram poll] error:', e)
                 time.sleep(3)
