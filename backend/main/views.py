@@ -5818,6 +5818,7 @@ class WorkShiftViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'])
     def morning(self, request):
         """Сводка перед открытием смены — «Доброе утро»."""
+        _heal_shift_flag(request.user)
         return Response(self._morning_summary(request.user))
 
     @action(detail=False, methods=['post'])
@@ -5827,6 +5828,9 @@ class WorkShiftViewSet(viewsets.ModelViewSet):
         except UserProfile.DoesNotExist:
             UserProfile.objects.create(user=request.user, role='master')
             profile = request.user.profile
+        # Сначала лечим рассинхрон (флаг без смены / смена без флага)
+        _heal_shift_flag(request.user)
+        profile = request.user.profile
         if profile.is_on_shift:
             return Response({'error': 'Смена уже начата'}, status=400)
 
@@ -5854,9 +5858,43 @@ class WorkShiftViewSet(viewsets.ModelViewSet):
             profile = request.user.profile
         except UserProfile.DoesNotExist:
             return Response({'error': 'Профиль не найден'}, status=400)
+        _heal_shift_flag(request.user)
+        profile = request.user.profile
         shift = WorkShift.objects.filter(user=request.user, is_active=True).first()
         if not shift:
-            return Response({'error': 'Нет активной смены'}, status=400)
+            # Активной смены нет — не ошибка: просто сбрасываем флаг и отдаём пустые итоги
+            if profile.is_on_shift:
+                profile.is_on_shift = False
+                profile.shift_started_at = None
+                profile.save(update_fields=['is_on_shift', 'shift_started_at'])
+            now = timezone.now()
+            return Response({
+                'id': None,
+                'user_name': request.user.get_full_name() or request.user.username,
+                'started_at': None,
+                'ended_at': now.isoformat(),
+                'is_active': False,
+                'orders_total': 0,
+                'orders_completed': 0,
+                'total_cost': '0.00',
+                'total_mileage_km': 0.0,
+                'hours_worked': 0.0,
+                'odometer_start': None,
+                'odometer_end': None,
+                'odometer_km': 0.0,
+                'gps_km': 0.0,
+                'orders_postponed': 0,
+                'orders_not_done': 0,
+                'summary': {
+                    'orders_completed': 0, 'orders_postponed': 0, 'orders_not_done': 0,
+                    'orders_total': 0, 'hours_worked': 0.0, 'total_cost': 0.0,
+                    'odometer_start': None, 'odometer_end': None, 'odometer_km': 0.0,
+                    'gps_km': 0.0, 'has_tracker': False,
+                    'rating': self._master_rating(getattr(request.user, 'master_profile', None)),
+                    'thanks': 'Спасибо за работу! Хорошего отдыха 👏',
+                    'no_active_shift': True,
+                },
+            })
 
         try:
             odometer_end = self._parse_odometer(request.data.get('odometer_end'))
@@ -6250,10 +6288,42 @@ def logout_view(request):
     return Response({'success': True})
 
 
+def _heal_shift_flag(user):
+    """Приводит флаг «на смене» в профиле в соответствие с активной сменой.
+
+    Раньше флаг мог остаться включённым без самой смены (или наоборот) —
+    и мастер не мог ни открыть, ни закрыть смену («Смена уже начата» /
+    «Нет активной смены»).
+    """
+    try:
+        profile = user.profile
+    except Exception:
+        return
+    active = WorkShift.objects.filter(user=user, is_active=True).order_by('-started_at').first()
+    changed = []
+    if active:
+        if not profile.is_on_shift:
+            profile.is_on_shift = True
+            changed.append('is_on_shift')
+        if not profile.shift_started_at:
+            profile.shift_started_at = active.started_at
+            changed.append('shift_started_at')
+    else:
+        if profile.is_on_shift:
+            profile.is_on_shift = False
+            changed.append('is_on_shift')
+        if profile.shift_started_at:
+            profile.shift_started_at = None
+            changed.append('shift_started_at')
+    if changed:
+        profile.save(update_fields=changed)
+
+
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def me_view(request):
     """Возвращает данные текущего пользователя"""
+    _heal_shift_flag(request.user)
     return Response(UserSerializer(request.user).data)
 
 
