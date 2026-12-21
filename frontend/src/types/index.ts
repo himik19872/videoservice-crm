@@ -238,6 +238,13 @@ export interface Order {
   sla_state?: 'ok' | 'warning' | 'overdue' | 'done' | 'done_late' | 'cancelled' | 'none';
   sla_left_hours?: number | null;
   sla_hours?: number;
+  late_reason?: string;
+  // Документы: договор и акт
+  contract_required?: boolean;
+  contract_note?: string;
+  act_required?: boolean;
+  has_act?: boolean;
+  act_media?: any[];
 }
 
 export interface EstimateInfo {

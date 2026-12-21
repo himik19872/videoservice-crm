@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Card, Typography, Spin, Tag, Space, Descriptions, Button, Divider, message, Modal, Select, Row, Col, Tabs, Input, InputNumber, List, Avatar, Table, Checkbox, Popconfirm, DatePicker, TimePicker, Alert, Upload, Image } from 'antd';
-import { ArrowLeftOutlined, EditOutlined, PoweroffOutlined, PauseCircleOutlined, QuestionCircleOutlined, UndoOutlined, CheckOutlined, AimOutlined, EnvironmentOutlined, DollarOutlined, ToolOutlined, SendOutlined, PlusOutlined, MinusCircleOutlined, LinkOutlined, DisconnectOutlined, FileTextOutlined, CalendarOutlined, TeamOutlined, UserSwitchOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, EditOutlined, PoweroffOutlined, PauseCircleOutlined, QuestionCircleOutlined, UndoOutlined, CheckOutlined, AimOutlined, EnvironmentOutlined, DollarOutlined, ToolOutlined, SendOutlined, PlusOutlined, MinusCircleOutlined, LinkOutlined, DisconnectOutlined, FileTextOutlined, CalendarOutlined, TeamOutlined, UserSwitchOutlined, ClockCircleOutlined } from '@ant-design/icons';
 import { useNavigate, useParams } from 'react-router-dom';
 import api from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
@@ -43,6 +43,11 @@ const OrdersDetailPage: React.FC = () => {
   const [postponeDate, setPostponeDate] = useState<string | null>(null);
   const [postponeReason, setPostponeReason] = useState('');
   const [postponeSaving, setPostponeSaving] = useState(false);
+  // Продление регламентного срока (SLA)
+  const [slaModalOpen, setSlaModalOpen] = useState(false);
+  const [slaHours, setSlaHours] = useState<number>(24);
+  const [slaReason, setSlaReason] = useState('');
+  const [slaSaving, setSlaSaving] = useState(false);
   const [availableFrom, setAvailableFrom] = useState<string>('09:00');
   const [availableTo, setAvailableTo] = useState<string>('18:00');
   const [gpsHistory, setGpsHistory] = useState<any>(null);
@@ -214,6 +219,33 @@ const OrdersDetailPage: React.FC = () => {
     setPostponeDate(order?.scheduled_at || null);
     setPostponeReason('');
     setPostponeModalOpen(true);
+  };
+
+  const handleExtendSla = async () => {
+    if (!order) return;
+    if (!slaHours || slaHours <= 0) {
+      message.warning('Укажите количество рабочих часов');
+      return;
+    }
+    if (!slaReason.trim()) {
+      message.warning('Укажите причину продления срока');
+      return;
+    }
+    setSlaSaving(true);
+    try {
+      const res = await api.post(`/orders/${order.id}/extend_sla/`, {
+        hours: slaHours,
+        reason: slaReason.trim(),
+      });
+      setOrder(res.data);
+      setSlaModalOpen(false);
+      setSlaReason('');
+      message.success('Регламентный срок продлён');
+    } catch (error: any) {
+      message.error(error?.response?.data?.error || 'Ошибка продления срока');
+    } finally {
+      setSlaSaving(false);
+    }
   };
 
   const handlePostpone = async () => {
@@ -934,6 +966,7 @@ const OrdersDetailPage: React.FC = () => {
                 done: 'в срок', done_late: 'с опозданием', cancelled: 'отменена', none: '—',
               };
               const left = order.sla_left_hours;
+              const closed = ['completed', 'confirmed', 'cancelled'].includes(order.status);
               return (
                 <Space size={6} wrap>
                   <span>{new Date(order.sla_due_at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>
@@ -946,35 +979,18 @@ const OrdersDetailPage: React.FC = () => {
                   {order.sla_hours != null && (
                     <Text type="secondary" style={{ fontSize: 12 }}>норматив {order.sla_hours} раб. ч</Text>
                   )}
-                </Space>
-              );
-            })()}
-          </Descriptions.Item>
-        )}
-        {order.sla_due_at && (
-          <Descriptions.Item label="Срок по регламенту">
-            {(() => {
-              const state = order.sla_state || 'none';
-              const colors: Record<string, string> = {
-                ok: 'green', warning: 'orange', overdue: 'red',
-                done: 'green', done_late: 'volcano', cancelled: 'default', none: 'default',
-              };
-              const labels: Record<string, string> = {
-                ok: 'в работе', warning: 'мало времени', overdue: 'просрочена',
-                done: 'в срок', done_late: 'с опозданием', cancelled: 'отменена', none: '—',
-              };
-              const left = order.sla_left_hours;
-              return (
-                <Space size={6} wrap>
-                  <span>{new Date(order.sla_due_at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>
-                  <Tag color={colors[state]}>{labels[state]}</Tag>
-                  {left != null && (
-                    <Text type={left < 0 ? 'danger' : 'secondary'} style={{ fontSize: 12 }}>
-                      {left > 0 ? `осталось ${left} раб. ч` : `просрочка ${Math.abs(left)} раб. ч`}
-                    </Text>
-                  )}
-                  {order.sla_hours != null && (
-                    <Text type="secondary" style={{ fontSize: 12 }}>норматив {order.sla_hours} раб. ч</Text>
+                  {canEditOrder && !closed && (
+                    <Button
+                      size="small"
+                      icon={<ClockCircleOutlined />}
+                      onClick={() => {
+                        setSlaHours(24);
+                        setSlaReason('');
+                        setSlaModalOpen(true);
+                      }}
+                    >
+                      Продлить срок
+                    </Button>
                   )}
                 </Space>
               );
@@ -2005,6 +2021,61 @@ const OrdersDetailPage: React.FC = () => {
           </div>
           <Text type="secondary" style={{ fontSize: 12 }}>
             Причина сохранится в истории заявки.
+          </Text>
+        </Space>
+      </Modal>
+      <Modal
+        title="⏱ Продлить срок по регламенту"
+        open={slaModalOpen}
+        onOk={handleExtendSla}
+        onCancel={() => setSlaModalOpen(false)}
+        confirmLoading={slaSaving}
+        okText="Продлить"
+        cancelText="Отмена"
+        width={520}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+          {order?.sla_due_at && (
+            <Text type="secondary">
+              Действующий срок: {new Date(order.sla_due_at).toLocaleString('ru-RU', {
+                day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
+              })}
+            </Text>
+          )}
+          <div>
+            <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
+              Продлить на (рабочих часов)
+            </Text>
+            <Space wrap>
+              <InputNumber
+                min={1}
+                max={720}
+                value={slaHours}
+                onChange={(v) => setSlaHours(Number(v) || 0)}
+                style={{ width: 120 }}
+              />
+              {[4, 8, 24, 72].map((h) => (
+                <Button key={h} size="small" onClick={() => setSlaHours(h)}>{h > 0 ? `+${h} ч` : ''}</Button>
+              ))}
+            </Space>
+            <div style={{ fontSize: 12, color: '#888', marginTop: 4 }}>
+              Часы рабочие (с учётом графика работы из настроек). Если заявка уже просрочена,
+              срок считается от текущего момента.
+            </div>
+          </div>
+          <div>
+            <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
+              Причина продления (обязательно)
+            </Text>
+            <Input.TextArea
+              rows={3}
+              value={slaReason}
+              onChange={(e) => setSlaReason(e.target.value)}
+              placeholder="Например: клиент просит перенести визит на завтра / ждём запчасти"
+            />
+          </div>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            Продление и причина сохранятся в истории заявки.
           </Text>
         </Space>
       </Modal>

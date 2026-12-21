@@ -2056,6 +2056,89 @@ class OrderViewSet(viewsets.ModelViewSet):
 
         return Response(OrderSerializer(order).data, status=status.HTTP_201_CREATED)
 
+    @staticmethod
+    def _reset_sla_after_reassign(order):
+        """Смена мастера — регламентный срок начинается заново от момента назначения."""
+        if not order.master_id:
+            return None
+        try:
+            from . import sla as sla_module
+            new_due = sla_module.compute_due_at(timezone.now(), order.priority)
+            order.sla_due_at = new_due
+            order.sla_reminder_sent_at = None
+            order.sla_escalated_at = None
+            order.save(update_fields=['sla_due_at', 'sla_reminder_sent_at', 'sla_escalated_at'])
+            return new_due
+        except Exception:
+            return None
+
+    @action(detail=True, methods=['post'])
+    def extend_sla(self, request, pk=None):
+        """Продлить регламентный срок заявки (диспетчер / руководитель).
+
+        Тело: {hours: 24, reason: '...'} или {due_at: 'ISO-дата', reason: '...'}
+        """
+        order = self.get_object()
+        reason = (request.data.get('reason') or '').strip()
+        if not reason:
+            return Response({'error': 'Укажите причину продления срока'}, status=400)
+        if order.status in ('completed', 'confirmed', 'cancelled'):
+            return Response({'error': 'Заявка уже закрыта — срок продлить нельзя'}, status=400)
+
+        from . import sla as sla_module
+        cfg = sla_module.get_config()
+        now = timezone.now()
+        old_due = sla_module.ensure_due_at(order)
+
+        hours_raw = request.data.get('hours')
+        due_raw = request.data.get('due_at')
+        new_due = None
+
+        if due_raw:
+            from django.utils.dateparse import parse_datetime
+            from datetime import datetime as _dt
+            parsed = parse_datetime(str(due_raw))
+            if parsed is None:
+                try:
+                    parsed = _dt.fromisoformat(str(due_raw).replace('Z', '+00:00'))
+                except ValueError:
+                    parsed = None
+            if parsed is None:
+                return Response({'error': 'Некорректная дата срока'}, status=400)
+            if timezone.is_naive(parsed):
+                parsed = timezone.make_aware(parsed)
+            new_due = parsed
+        elif hours_raw not in (None, ''):
+            try:
+                hours = float(hours_raw)
+            except (TypeError, ValueError):
+                return Response({'error': 'Некорректное количество часов'}, status=400)
+            if hours <= 0:
+                return Response({'error': 'Часы должны быть больше нуля'}, status=400)
+            base = old_due if (old_due and old_due > now) else now
+            new_due = sla_module.add_working_hours(base, hours, cfg)
+        else:
+            return Response({'error': 'Укажите часы (hours) или новую дату (due_at)'}, status=400)
+
+        if new_due <= now:
+            return Response({'error': 'Новый срок должен быть в будущем'}, status=400)
+
+        order.sla_due_at = new_due
+        order.sla_reminder_sent_at = None
+        order.sla_escalated_at = None
+        order.save(update_fields=['sla_due_at', 'sla_reminder_sent_at', 'sla_escalated_at'])
+
+        old_label = timezone.localtime(old_due).strftime('%d.%m.%Y %H:%M') if old_due else '—'
+        new_label = timezone.localtime(new_due).strftime('%d.%m.%Y %H:%M')
+        OrderHistory.objects.create(
+            order=order,
+            changed_by=request.user,
+            old_status=order.status,
+            new_status=order.status,
+            notes=f'⏱ Срок по регламенту продлён: {old_label} → {new_label}. Причина: {reason}',
+        )
+        return Response(OrderSerializer(order).data)
+
     def update(self, request, *args, **kwargs):
         partial = kwargs.pop('partial', False)
         instance = self.get_object()
@@ -2285,15 +2368,24 @@ class OrderViewSet(viewsets.ModelViewSet):
                 )
             print(f'[Orders] Cascaded close: {linked.count()} children for #{order.number}')
 
-        # Если переназначили мастера
+        # Если переназначили мастера — регламентный срок начинается заново
         if order.master_id and order.master_id != old_master_id:
-            old_master_name = str(Master.objects.get(id=old_master_id)) if old_master_id else '—'
+            try:
+                old_master_name = str(Master.objects.get(id=old_master_id)) if old_master_id else '—'
+            except Master.DoesNotExist:
+                old_master_name = '—'
+            note = f'Мастер переназначен: {old_master_name} → {order.master}'
+            if old_master_id:
+                new_due = self._reset_sla_after_reassign(order)
+                if new_due:
+                    note += ('\n⏱ Регламентный срок пересчитан: '
+                             + timezone.localtime(new_due).strftime('%d.%m.%Y %H:%M'))
             OrderHistory.objects.create(
                 order=order,
                 changed_by=request.user,
                 old_status=old_status,
                 new_status=order.status,
-                notes=f'Мастер переназначен: {old_master_name} → {order.master}'
+                notes=note
             )
 
         return Response(OrderSerializer(order).data)
@@ -2533,6 +2625,7 @@ tr:nth-child(even) {{ background: #f9f9f9; }}
             return Response({'error': 'Не указан ID сотрудника (user_id или master_id)'}, status=400)
 
         old_status = order.status
+        old_master_id = order.master_id
         order.master = master
         order.status = 'assigned'
         order.assigned_at = timezone.now()
@@ -2546,10 +2639,23 @@ tr:nth-child(even) {{ background: #f9f9f9; }}
             order.client_available_to = request.data['client_available_to']
         order.save()
 
+        assign_note = f'Заявка назначена: {assigned_name}'
+        # Смена мастера на другого — регламентный срок начинается заново
+        if old_master_id and old_master_id != order.master_id:
+            try:
+                old_master_name = str(Master.objects.get(id=old_master_id))
+            except Master.DoesNotExist:
+                old_master_name = '—'
+            new_due = self._reset_sla_after_reassign(order)
+            assign_note += f' (переназначение: {old_master_name} → {assigned_name})'
+            if new_due:
+                assign_note += ('\n⏱ Регламентный срок пересчитан: '
+                                + timezone.localtime(new_due).strftime('%d.%m.%Y %H:%M'))
+
         OrderHistory.objects.create(
             order=order, changed_by=request.user,
             old_status=old_status, new_status=order.status,
-            notes=f'Заявка назначена: {assigned_name}'
+            notes=assign_note
         )
 
         # Уведомление сотруднику и клиенту — в фоне, чтобы не задерживать ответ
@@ -4777,7 +4883,41 @@ class SystemSettingsViewSet(viewsets.ViewSet):
         serializer = SystemSettingsSerializer(settings, data=data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
+        # Сбросить кеш SLA — новые нормативы должны примениться сразу
+        try:
+            from . import sla as sla_module
+            sla_module._CONFIG_CACHE['value'] = None
+            sla_module._CONFIG_CACHE['ts'] = 0.0
+        except Exception:
+            pass
         return Response(serializer.data)
+
+    @action(detail=False, methods=['post'], url_path='recalc_sla')
+    def recalc_sla(self, request):
+        """Пересчитать регламентные сроки у активных заявок по текущим настройкам."""
+        from . import sla as sla_module
+        sla_module._CONFIG_CACHE['value'] = None
+        sla_module._CONFIG_CACHE['ts'] = 0.0
+        cfg = sla_module.get_config()
+        updated = 0
+        active = Order.objects.filter(status__in=sla_module.ACTIVE_STATUSES)
+        for order in active:
+            due = sla_module.compute_due_at(order.created_at, order.priority, cfg)
+            if due and order.sla_due_at != due:
+                order.sla_due_at = due
+                order.sla_reminder_sent_at = None
+                order.sla_escalated_at = None
+                order.save(update_fields=['sla_due_at', 'sla_reminder_sent_at', 'sla_escalated_at'])
+                updated += 1
+        return Response({
+            'ok': True,
+            'updated': updated,
+            'total_active': active.count(),
+            'sla_hours': cfg['sla_hours'],
+            'workday_start': cfg['start'].strftime('%H:%M'),
+            'workday_end': cfg['end'].strftime('%H:%M'),
+            'workdays': sorted(cfg['workdays']),
+        })
 
     @action(detail=False, methods=['get'])
     def lookup_company_by_inn(self, request):

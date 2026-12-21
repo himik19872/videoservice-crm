@@ -233,7 +233,7 @@ ORDER_ACTION_RULES = [
     (re.compile(r'^/api/orders/\d+/(cancel|rework)/?$'), 'orders_edit'),
     (re.compile(r'^/api/orders/\d+/(helpers|mark_problem|resolve_problem|notify_master)/?$'), 'orders_edit'),
     (re.compile(r'^/api/orders/\d+/(start|pause|resume|accept|complete)/?$'), 'orders_edit'),
-    (re.compile(r'^/api/orders/\d+/(set_control|remove_control|postpone)/?$'), 'orders_edit'),
+    (re.compile(r'^/api/orders/\d+/(set_control|remove_control|postpone|extend_sla)/?$'), 'orders_edit'),
     (re.compile(r'^/api/orders/\d+/(same_address|comments|add_material|return_item)/?$'), None),
 ]
 

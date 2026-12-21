@@ -1,13 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import {
   Card, Form, Input, Button, Switch, Typography, message, Spin, Tabs, Tag, InputNumber,
-  Divider, Row, Col, Alert, Space,
+  Divider, Row, Col, Alert, Space, Checkbox,
 } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import {
   SettingOutlined, GlobalOutlined, ApiOutlined, SafetyOutlined,
   EnvironmentOutlined, MessageOutlined, AimOutlined, CloudDownloadOutlined,
-  ExportOutlined, ImportOutlined, SyncOutlined, PhoneOutlined,
+  ExportOutlined, ImportOutlined, SyncOutlined, PhoneOutlined, ClockCircleOutlined,
 } from '@ant-design/icons';
 import api from '../../services/api';
 
@@ -21,6 +21,7 @@ const SettingsPage: React.FC = () => {
   const [bxLoading, setBxLoading] = useState('');
   const [bxResult, setBxResult] = useState<any>(null);
   const [settings, setSettings] = useState<any>({});
+  const [recalcSla, setRecalcSla] = useState(false);
   const [form] = Form.useForm();
 
   useEffect(() => {
@@ -43,7 +44,13 @@ const SettingsPage: React.FC = () => {
     setSaving(true);
     try {
       await api.put(`/system-settings/${settings.id || 1}/`, values);
-      message.success('Настройки сохранены');
+      if (recalcSla) {
+        const r = await api.post('/system-settings/recalc_sla/');
+        message.success(`Настройки сохранены. Сроки пересчитаны у ${r.data?.updated ?? 0} активных заявок`);
+        setRecalcSla(false);
+      } else {
+        message.success('Настройки сохранены');
+      }
       fetchSettings();
     } catch (e: any) {
       message.error(e?.response?.data?.error || 'Ошибка сохранения');
@@ -272,6 +279,86 @@ const SettingsPage: React.FC = () => {
                 Проверить статус интеграции
               </Button>
             </Space>
+          </TabPane>
+          <TabPane tab={<span><ClockCircleOutlined /> Регламент (SLA)</span>} key="sla">
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginBottom: 16 }}
+              message="Регламентные сроки выполнения заявок"
+              description={
+                <div style={{ fontSize: 13 }}>
+                  <p style={{ marginBottom: 4 }}>
+                    Срок задаётся в <strong>рабочих часах</strong> и тикает только в рабочее время
+                    и рабочие дни. Заявка, пришедшая ночью или в выходной, начинает отсчёт с 09:00
+                    следующего рабочего дня.
+                  </p>
+                  <p style={{ marginBottom: 4 }}>
+                    9 раб. ч ≈ 1 рабочий день (при графике 09:00–18:00).
+                  </p>
+                  <p style={{ marginBottom: 0 }}>
+                    Изменения применяются к новым заявкам. Для уже созданных заявок их можно
+                    пересчитать галочкой ниже. В карточке заявки диспетчер может продлить срок
+                    вручную. При смене мастера срок начинается заново.
+                  </p>
+                </div>
+              }
+            />
+
+            <Row gutter={16}>
+              <Col span={12}>
+                <Form.Item name="workday_start" label="Начало рабочего дня (ЧЧ:ММ)">
+                  <Input placeholder="09:00" />
+                </Form.Item>
+              </Col>
+              <Col span={12}>
+                <Form.Item name="workday_end" label="Конец рабочего дня (ЧЧ:ММ)">
+                  <Input placeholder="18:00" />
+                </Form.Item>
+              </Col>
+            </Row>
+            <Form.Item
+              name="workdays"
+              label="Рабочие дни (1 = Пн … 7 = Вс, через запятую)"
+              help="Например: 1,2,3,4,5 — только будни; 1,2,3,4,5,6 — включая субботу"
+            >
+              <Input placeholder="1,2,3,4,5,6" />
+            </Form.Item>
+
+            <Divider>Нормативы по приоритету (рабочие часы)</Divider>
+            <Row gutter={16}>
+              <Col span={6}>
+                <Form.Item name="sla_urgent_hours" label="Срочный">
+                  <InputNumber min={1} max={720} style={{ width: '100%' }} />
+                </Form.Item>
+              </Col>
+              <Col span={6}>
+                <Form.Item name="sla_high_hours" label="Высокий">
+                  <InputNumber min={1} max={720} style={{ width: '100%' }} />
+                </Form.Item>
+              </Col>
+              <Col span={6}>
+                <Form.Item name="sla_medium_hours" label="Средний">
+                  <InputNumber min={1} max={720} style={{ width: '100%' }} />
+                </Form.Item>
+              </Col>
+              <Col span={6}>
+                <Form.Item name="sla_low_hours" label="Низкий">
+                  <InputNumber min={1} max={720} style={{ width: '100%' }} />
+                </Form.Item>
+              </Col>
+            </Row>
+
+            <Form.Item>
+              <Checkbox checked={recalcSla} onChange={(e) => setRecalcSla(e.target.checked)}>
+                Пересчитать сроки у активных заявок после сохранения
+              </Checkbox>
+              <div style={{ fontSize: 12, color: '#888', marginTop: 4 }}>
+                Срок будет пересчитан по новым нормативам от даты создания заявки.
+                <br />
+                Ручные продления сроков при этом сбрасываются.
+              </div>
+            </Form.Item>
           </TabPane>
         </Tabs>
 
