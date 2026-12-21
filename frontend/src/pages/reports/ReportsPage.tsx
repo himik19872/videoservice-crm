@@ -5,7 +5,7 @@ import {
 } from 'antd';
 import {
   BarChartOutlined, ReloadOutlined, FileTextOutlined, TeamOutlined, UsergroupAddOutlined,
-  DollarOutlined, ClockCircleOutlined, TrophyOutlined,
+  ClockCircleOutlined, TrophyOutlined,
 } from '@ant-design/icons';
 import { Link } from 'react-router-dom';
 import api from '../../services/api';
@@ -23,10 +23,6 @@ const ReportsPage: React.FC = () => {
   const [stats, setStats] = useState<any>(null);
   const [activeTab, setActiveTab] = useState<string>('reports');
 
-  // ЕРЦ-отчёт
-  const [ercData, setErcData] = useState<any>(null);
-  const [ercLoading, setErcLoading] = useState(false);
-
   // Регламентная статистика (мастера, диспетчеры, сроки)
   const [statData, setStatData] = useState<any>(null);
   const [statLoading, setStatLoading] = useState(false);
@@ -42,7 +38,6 @@ const ReportsPage: React.FC = () => {
   useEffect(() => {
     fetchReports();
     fetchStats();
-    fetchErcReport();
     fetchStatDetailed();
   }, []);
 
@@ -125,18 +120,6 @@ const ReportsPage: React.FC = () => {
       });
     } catch (error) {
       console.error('Stats error:', error);
-    }
-  };
-
-  const fetchErcReport = async () => {
-    setErcLoading(true);
-    try {
-      const res = await api.get('/reports/erc-summary/');
-      setErcData(res.data);
-    } catch (error) {
-      console.error('ERC report error:', error);
-    } finally {
-      setErcLoading(false);
     }
   };
 
@@ -746,97 +729,6 @@ const ReportsPage: React.FC = () => {
                   locale={{ emptyText: 'Отчётов пока нет. Нажмите кнопку выше, чтобы сгенерировать.' }}
                 />
               </Card>
-            </>
-          ),
-        },
-        {
-          key: 'erc',
-          label: '💰 ЕРЦ Начисления',
-          children: (
-            <>
-              {ercData ? (
-                <>
-                  <Row gutter={16} style={{ marginBottom: 16 }}>
-                    <Col span={4}>
-                      <Card><Statistic title="Лицевых счетов" value={ercData.accounts_count} /></Card>
-                    </Col>
-                    <Col span={4}>
-                      <Card><Statistic title="Клиентов с ЕРЦ" value={ercData.clients_with_erc} /></Card>
-                    </Col>
-                    <Col span={4}>
-                      <Card><Statistic title="Всего записей" value={ercData.totals.records_count} /></Card>
-                    </Col>
-                    <Col span={4}>
-                      <Card><Statistic title="Начислено (всего)" value={`${ercData.totals.charged_total.toLocaleString()} ₽`} valueStyle={{ color: '#1677ff' }} /></Card>
-                    </Col>
-                    <Col span={4}>
-                      <Card><Statistic title="Оплачено (всего)" value={`${ercData.totals.paid_total.toLocaleString()} ₽`} valueStyle={{ color: '#52c41a' }} /></Card>
-                    </Col>
-                    <Col span={4}>
-                      <Card>
-                        <Statistic
-                          title="Собираемость"
-                          value={ercData.totals.paid_percent}
-                          suffix="%"
-                          valueStyle={{ color: ercData.totals.paid_percent >= 80 ? '#52c41a' : '#faad14' }}
-                        />
-                      </Card>
-                    </Col>
-                  </Row>
-
-                  <Title level={4}><DollarOutlined /> По месяцам</Title>
-                  <Table
-                    dataSource={ercData.months.map((m: any, i: number) => ({ ...m, _k: i }))}
-                    rowKey="_k"
-                    loading={ercLoading}
-                    size="small"
-                    pagination={{ pageSize: 24 }}
-                    columns={[
-                      { 
-                        title: 'Месяц', dataIndex: 'period_label', key: 'period', width: 150,
-                        render: (v: string) => <Text strong>{v}</Text>,
-                      },
-                      { 
-                        title: 'Записей', dataIndex: 'records_count', key: 'cnt', width: 90,
-                        align: 'right' as const,
-                      },
-                      { 
-                        title: 'Начислено', dataIndex: 'charged_total', key: 'ch', width: 160,
-                        align: 'right' as const,
-                        render: (v: number) => <Text style={{ color: '#1677ff' }}>{v.toLocaleString()} ₽</Text>,
-                      },
-                      { 
-                        title: 'Оплачено', dataIndex: 'paid_total', key: 'pd', width: 160,
-                        align: 'right' as const,
-                        render: (v: number) => <Text style={{ color: '#52c41a' }}>{v.toLocaleString()} ₽</Text>,
-                      },
-                      { 
-                        title: 'Сальдо нач.', dataIndex: 'balance_start_total', key: 'bs', width: 150,
-                        align: 'right' as const,
-                        render: (v: number) => <Text type={v >= 0 ? 'secondary' : 'danger'}>{v.toLocaleString()} ₽</Text>,
-                      },
-                      { 
-                        title: 'Сальдо кон.', dataIndex: 'balance_end_total', key: 'be', width: 150,
-                        align: 'right' as const,
-                        render: (v: number) => <Text type={v >= 0 ? 'secondary' : 'danger'}>{v.toLocaleString()} ₽</Text>,
-                      },
-                      {
-                        title: '% оплаты', dataIndex: 'paid_percent', key: 'pp', width: 200,
-                        render: (v: number) => (
-                          <Progress
-                            percent={v}
-                            size="small"
-                            strokeColor={v >= 80 ? '#52c41a' : v >= 50 ? '#faad14' : '#ff4d4f'}
-                            format={(p) => `${p}%`}
-                          />
-                        ),
-                      },
-                    ]}
-                  />
-                </>
-              ) : (
-                <Card><Spin />{ercLoading && ' Загрузка данных ЕРЦ...'}</Card>
-              )}
             </>
           ),
         },

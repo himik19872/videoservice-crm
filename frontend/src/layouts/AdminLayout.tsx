@@ -37,6 +37,7 @@ const MENU_PERMS: Record<string, string> = {
   '/estimate-services': 'estimates_view',
   '/finance': 'payments_view',
   '/cash': 'payments_view',
+  '/erc-payments': 'payments_view',
   '/calendar': 'orders_view_all',
   '/messages': 'messages_view',
   '/reports': 'reports_view',
@@ -172,6 +173,11 @@ const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
       key: '/cash',
       icon: <BankOutlined />,
       label: 'Касса',
+    },
+    {
+      key: '/erc-payments',
+      icon: <DollarOutlined />,
+      label: 'ЕРЦ / Начисления',
     },
     {
       key: '/calendar',
