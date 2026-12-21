@@ -3001,7 +3001,7 @@ class BuildingDuplicateIgnore(models.Model):
     class Meta:
         verbose_name = _('Не дубль дома')
         verbose_name_plural = _('Не дубли домов')
-        unique_together = {('building_a', 'building_b')}
+        unique_together = (('building_a', 'building_b'),)
 
     def __str__(self):
         return f'{self.building_a_id} ≠ {self.building_b_id}'
