@@ -9275,6 +9275,45 @@ class ManagementCompanyViewSet(viewsets.ModelViewSet):
         company.save()
         return Response(ManagementCompanySerializer(company).data)
 
+    @action(detail=True, methods=['get'])
+    def acts(self, request, pk=None):
+        """Акты выполненных работ по УК/ТСЖ: фото актов из заявок её домов/клиентов."""
+        company = self.get_object()
+        from .models import OrderMedia
+
+        media = OrderMedia.objects.filter(file_type='act').filter(
+            Q(order__management_company=company) |
+            Q(order__client__management_company=company) |
+            Q(order__building__management_company_fk=company)
+        ).select_related(
+            'order', 'order__master__user', 'order__client',
+        ).order_by('-uploaded_at')[:300]
+
+        items = []
+        for m in media:
+            o = m.order
+            file_url = ''
+            try:
+                if m.file:
+                    file_url = request.build_absolute_uri(m.file.url)
+            except Exception:
+                file_url = ''
+            items.append({
+                'id': m.id,
+                'order_id': m.order_id,
+                'order_number': o.number if o else '',
+                'address': o.address if o else '',
+                'client_name': o.client.name if (o and o.client_id) else '',
+                'master_name': (
+                    (o.master.user.get_full_name() or o.master.user.username)
+                    if (o and o.master_id) else ''
+                ),
+                'file': file_url,
+                'notes': m.notes,
+                'uploaded_at': m.uploaded_at.isoformat() if m.uploaded_at else None,
+            })
+        return Response(items)
+
     @action(detail=False, methods=['post'])
     def create_with_buildings(self, request):
         """

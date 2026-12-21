@@ -51,17 +51,20 @@ const CompanyDetailPage: React.FC = () => {
   const fetchAll = async () => {
     setLoading(true);
     try {
+      // Дополнительные разделы грузим «мягко»: если один из них недоступен,
+      // карточка УК всё равно откроется (раньше любая 404 роняла всю страницу)
+      const empty = { data: [] as any[] };
       const [cRes, bRes, oRes, ctRes, cmRes, pRes, abRes, tRes, estRes, actRes] = await Promise.all([
         api.get(`/management-companies/${id}/`),
-        api.get(`/management-companies/${id}/buildings/`),
-        api.get(`/management-companies/${id}/orders/`),
-        api.get(`/management-companies/${id}/contacts/`),
-        api.get(`/management-companies/${id}/comments/`),
-        api.get(`/management-companies/${id}/payments/`),
-        api.get('/buildings/'),
-        api.get('/tariffs/'),
-        api.get(`/management-companies/${id}/estimates_list/`),
-        api.get(`/management-companies/${id}/acts/`),
+        api.get(`/management-companies/${id}/buildings/`).catch(() => empty),
+        api.get(`/management-companies/${id}/orders/`).catch(() => empty),
+        api.get(`/management-companies/${id}/contacts/`).catch(() => empty),
+        api.get(`/management-companies/${id}/comments/`).catch(() => empty),
+        api.get(`/management-companies/${id}/payments/`).catch(() => empty),
+        api.get('/buildings/').catch(() => empty),
+        api.get('/tariffs/').catch(() => empty),
+        api.get(`/management-companies/${id}/estimates_list/`).catch(() => empty),
+        api.get(`/management-companies/${id}/acts/`).catch(() => empty),
       ]);
       setCompany(cRes.data);
       setBuildings(bRes.data || []);
