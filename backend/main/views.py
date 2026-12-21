@@ -547,50 +547,172 @@ class MasterViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['get'])
     def stats(self, request, pk=None):
-        """Статистика по мастеру за месяц"""
+        """Статистика мастера за период: заявки и деньги.
+
+        Период: ?month=YYYY-MM или ?date_from=YYYY-MM-DD&date_to=YYYY-MM-DD.
+        • «Выполнено» считается по дате закрытия (подтверждения), а не создания.
+          Закрытые статусы: completed и confirmed (как в отчётах и SLA).
+        • «Просрочено» — активные заявки мастера, у которых истёк срок SLA.
+        • Деньги: стоимость закрытых заявок, фактически принятые оплаты по способам,
+          наличные на руках (к сдаче) и сданные в кассу за период.
+        """
+        from datetime import date, datetime as _dt, timedelta
+        from . import sla as sla_module
+
         master = self.get_object()
-        from datetime import date
+        today = timezone.localdate()
+        date_from = (request.query_params.get('date_from') or '').strip()
+        date_to = (request.query_params.get('date_to') or '').strip()
+        month = (request.query_params.get('month') or '').strip()
 
-        month = request.query_params.get('month', date.today().strftime('%Y-%m'))
-        year, month_num = map(int, month.split('-'))
+        if not date_from and not date_to:
+            if not month:
+                month = today.strftime('%Y-%m')
+            try:
+                y, m = map(int, month.split('-'))
+                d_from = date(y, m, 1)
+            except (ValueError, TypeError):
+                d_from = today.replace(day=1)
+            if d_from.month == 12:
+                nxt = date(d_from.year + 1, 1, 1)
+            else:
+                nxt = date(d_from.year, d_from.month + 1, 1)
+            d_to = nxt - timedelta(days=1)
+        else:
+            try:
+                d_from = _dt.strptime(date_from, '%Y-%m-%d').date() if date_from else today.replace(day=1)
+                d_to = _dt.strptime(date_to, '%Y-%m-%d').date() if date_to else today
+            except ValueError:
+                d_from, d_to = today.replace(day=1), today
+            month = d_from.strftime('%Y-%m')
+        if d_to < d_from:
+            d_from, d_to = d_to, d_from
 
-        orders = Order.objects.filter(
-            master=master,
-            created_at__year=year,
-            created_at__month=month_num
-        )
-
-        completed = orders.filter(status='completed')
         now = timezone.now()
-        overdue = orders.filter(status__in=['assigned', 'accepted', 'in_progress', 'paused', 'need_help'], deadline__lt=now)
+        cfg = sla_module.get_config()
+        done_statuses = sla_module.DONE_STATUSES
 
-        # Среднее время выполнения (в часах)
-        avg_hours = 0
-        count_completed = completed.count()
-        if count_completed > 0:
-            total_seconds = sum(
-                (o.completed_at - o.started_at).total_seconds()
-                for o in completed
-                if o.started_at and o.completed_at
-            )
-            avg_hours = round(total_seconds / 3600 / count_completed, 1)
-
-        total_cost = completed.aggregate(s=Sum('cost'))['s'] or 0
+        # ── Заявки, созданные за период ─────────────────────────────
+        created_qs = Order.objects.filter(master=master, created_at__date__range=(d_from, d_to))
+        total_orders = created_qs.count()
 
         by_type = {}
-        for t in ['repair', 'connection', 'sale']:
-            by_type[t] = orders.filter(order_type=t).count()
+        for row in created_qs.values('order_type'):
+            key = row['order_type'] or 'other'
+            by_type[key] = by_type.get(key, 0) + 1
+        for t in ('repair', 'connection', 'sale', 'maintenance', 'installation',
+                  'contract_install', 'contract_service', 'inspection'):
+            by_type.setdefault(t, 0)
 
+        # ── Закрытые за период (по дате закрытия/подтверждения) ─────
+        closed_candidates = Order.objects.filter(
+            master=master, status__in=done_statuses,
+        ).filter(
+            Q(completed_at__date__range=(d_from, d_to)) |
+            Q(confirmed_at__date__range=(d_from, d_to))
+        ).select_related('master')
+
+        closed = []
+        for o in closed_candidates:
+            finished = o.confirmed_at or o.completed_at
+            if finished and d_from <= timezone.localtime(finished).date() <= d_to:
+                closed.append(o)
+
+        on_time = late = 0
+        completion_hours = []
+        accept_hours = []
+        total_cost = 0.0
+        for o in closed:
+            finished = o.confirmed_at or o.completed_at
+            if o.cost:
+                total_cost += float(o.cost)
+            if o.sla_due_at and finished:
+                if finished <= o.sla_due_at:
+                    on_time += 1
+                else:
+                    late += 1
+            if o.created_at and finished:
+                completion_hours.append(
+                    sla_module.working_hours_between(o.created_at, finished, cfg)
+                )
+            if o.created_at and o.accepted_at:
+                accept_hours.append(
+                    sla_module.working_hours_between(o.created_at, o.accepted_at, cfg)
+                )
+
+        avg_hours = round(sum(completion_hours) / len(completion_hours), 1) if completion_hours else 0
+        avg_accept_hours = round(sum(accept_hours) / len(accept_hours), 1) if accept_hours else None
+
+        # ── В работе сейчас и просроченные ──────────────────────────
+        active_qs = Order.objects.filter(master=master, status__in=sla_module.ACTIVE_STATUSES)
+        in_work = active_qs.count()
+        overdue_now = 0
+        for o in active_qs:
+            if sla_module.sla_state(o, now, cfg) == 'overdue':
+                overdue_now += 1
+
+        # ── Деньги: оплаты за период ────────────────────────────────
+        payments_qs = Payment.objects.filter(is_received=True).filter(
+            Q(order__master=master) | Q(collected_by_master=master)
+        ).filter(paid_at__date__range=(d_from, d_to))
+        paid_total = 0.0
+        payments_by_method = {}
+        for p in payments_qs.values('payment_method', 'amount'):
+            amt = float(p['amount'] or 0)
+            paid_total += amt
+            method = p['payment_method'] or 'other'
+            payments_by_method[method] = round(payments_by_method.get(method, 0) + amt, 2)
+
+        # ── Наличные у мастера ──────────────────────────────────────
+        pending_debts = MasterCashDebt.objects.filter(master=master, is_paid_to_office=False)
+        cash_pending = 0.0
+        cash_pending_count = 0
+        for d in pending_debts:
+            cash_pending += float(d.amount or 0)
+            cash_pending_count += 1
+
+        submitted_debts = MasterCashDebt.objects.filter(
+            master=master, is_paid_to_office=True,
+            paid_to_office_at__date__range=(d_from, d_to),
+        )
+        cash_submitted = 0.0
+        cash_submitted_count = 0
+        for d in submitted_debts:
+            cash_submitted += float(d.amount or 0)
+            cash_submitted_count += 1
+
+        # ── Помощником в чужих заявках ──────────────────────────────
+        as_helper = Order.objects.filter(
+            helpers=master.user, created_at__date__range=(d_from, d_to)
+        ).count()
+
+        closed_count = len(closed)
         return Response({
             'master_id': master.id,
             'master_name': str(master),
-            'total_orders': orders.count(),
-            'completed_orders': count_completed,
-            'overdue_orders': overdue.count(),
-            'avg_completion_hours': avg_hours,
-            'total_cost': float(total_cost),
-            'by_type': by_type,
             'month': month,
+            'period': {'date_from': d_from.isoformat(), 'date_to': d_to.isoformat()},
+            # Основные показатели
+            'total_orders': total_orders,        # создано за период
+            'completed_orders': closed_count,    # закрыто за период (completed + confirmed)
+            'closed_orders': closed_count,
+            'confirmed_orders': sum(1 for o in closed if o.confirmed_at),
+            'overdue_orders': overdue_now,       # просрочено сейчас
+            'in_work': in_work,                  # в работе сейчас
+            'as_helper': as_helper,              # помощником в чужих заявках
+            'on_time': on_time,
+            'late': late,
+            'on_time_percent': round(on_time / (on_time + late) * 100, 1) if (on_time + late) else None,
+            'avg_completion_hours': avg_hours,
+            'avg_accept_hours': avg_accept_hours,
+            'total_cost': round(total_cost, 2),  # сумма стоимости закрытых заявок
+            'paid_total': round(paid_total, 2),  # фактически принятые оплаты за период
+            'payments_by_method': payments_by_method,
+            'cash_pending': round(cash_pending, 2),      # наличные на руках сейчас
+            'cash_pending_count': cash_pending_count,
+            'cash_submitted': round(cash_submitted, 2),  # сдано в кассу за период
+            'cash_submitted_count': cash_submitted_count,
+            'by_type': by_type,
         })
 
     @action(detail=True, methods=['post'])

@@ -12,6 +12,18 @@ import dayjs from 'dayjs';
 
 const { Title } = Typography;
 
+/** Названия типов заявок для статистики */
+const ORDER_TYPE_LABELS: Record<string, string> = {
+  repair: 'Ремонт',
+  connection: 'Подключение',
+  sale: 'Продажа',
+  maintenance: 'Сервисное ТО',
+  installation: 'Монтаж',
+  contract_install: 'Договор на монтаж',
+  contract_service: 'Договор на обслуживание',
+  inspection: 'Обследование',
+};
+
 const MasterDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -22,6 +34,7 @@ const MasterDetailPage: React.FC = () => {
   const [regions, setRegions] = useState<Region[]>([]);
   const [stats, setStats] = useState<MasterStats | null>(null);
   const [statsLoading, setStatsLoading] = useState(false);
+  const [statsRange, setStatsRange] = useState<'month' | 'prev' | 'quarter' | 'year' | 'all'>('month');
   const [gpsLoading, setGpsLoading] = useState(false);
   const [gpsData, setGpsData] = useState<any>(null);
   const [form] = Form.useForm();
@@ -65,6 +78,10 @@ const MasterDetailPage: React.FC = () => {
     fetchCard();
     fetchMileage('week');
   }, [id]);
+
+  useEffect(() => {
+    fetchStats(statsRange);
+  }, [id, statsRange]);
 
   const fetchMileage = async (period: 'day' | 'week' | 'month', date?: string, sync = false) => {
     setMileageLoading(true);
@@ -111,10 +128,29 @@ const MasterDetailPage: React.FC = () => {
     }
   };
 
-  const fetchStats = async () => {
+  const statsRangeParams = (range: string) => {
+    const now = dayjs();
+    if (range === 'prev') {
+      const p = now.subtract(1, 'month');
+      return { date_from: p.startOf('month').format('YYYY-MM-DD'), date_to: p.endOf('month').format('YYYY-MM-DD') };
+    }
+    if (range === 'quarter') {
+      return { date_from: now.subtract(2, 'month').startOf('month').format('YYYY-MM-DD'), date_to: now.endOf('month').format('YYYY-MM-DD') };
+    }
+    if (range === 'year') {
+      return { date_from: now.startOf('year').format('YYYY-MM-DD'), date_to: now.endOf('year').format('YYYY-MM-DD') };
+    }
+    if (range === 'all') {
+      return { date_from: '2020-01-01', date_to: now.format('YYYY-MM-DD') };
+    }
+    return { date_from: now.startOf('month').format('YYYY-MM-DD'), date_to: now.endOf('month').format('YYYY-MM-DD') };
+  };
+
+  const fetchStats = async (range?: string) => {
+    const r = range || statsRange;
     setStatsLoading(true);
     try {
-      const response = await api.get(`/masters/${id}/stats/`);
+      const response = await api.get(`/masters/${id}/stats/`, { params: statsRangeParams(r) });
       setStats(response.data);
     } catch (error) {
       message.error('Ошибка загрузки статистики');
@@ -311,7 +347,7 @@ const MasterDetailPage: React.FC = () => {
                 {!editing ? (
                   <>
                     <Button icon={<EditOutlined />} onClick={handleEdit}>Редактировать</Button>
-                    <Button icon={<BarChartOutlined />} onClick={fetchStats} loading={statsLoading}>Статистика</Button>
+                    <Button icon={<BarChartOutlined />} onClick={() => fetchStats()} loading={statsLoading}>Статистика</Button>
                     <Popconfirm title="Удалить мастера?" onConfirm={handleDelete} okText="Да" cancelText="Нет">
                       <Button danger icon={<DeleteOutlined />}>Удалить</Button>
                     </Popconfirm>
@@ -458,29 +494,106 @@ const MasterDetailPage: React.FC = () => {
         {/* Статистика */}
         <Col span={10}>
           {stats && (
-            <Card title={`Статистика за ${stats.month}`}>
+            <Card
+              title={`📊 Статистика: ${stats.period?.date_from ? dayjs(stats.period.date_from).format('DD.MM.YYYY') + ' — ' + dayjs(stats.period.date_to).format('DD.MM.YYYY') : stats.month}`}
+              extra={
+                <Space>
+                  <Select
+                    size="small"
+                    value={statsRange}
+                    style={{ width: 150 }}
+                    onChange={v => setStatsRange(v)}
+                    options={[
+                      { value: 'month', label: 'Текущий месяц' },
+                      { value: 'prev', label: 'Прошлый месяц' },
+                      { value: 'quarter', label: '3 месяца' },
+                      { value: 'year', label: 'Год' },
+                      { value: 'all', label: 'Всё время' },
+                    ]}
+                  />
+                  <Button size="small" icon={<ReloadOutlined />} onClick={() => fetchStats()} loading={statsLoading} />
+                </Space>
+              }
+            >
+              <Divider style={{ margin: '4px 0 12px' }}>Заявки</Divider>
               <Row gutter={[12, 16]}>
                 <Col span={12}>
-                  <Statistic title="Всего заявок" value={stats.total_orders} />
+                  <Statistic title="Создано за период" value={stats.total_orders} />
                 </Col>
                 <Col span={12}>
-                  <Statistic title="Выполнено" value={stats.completed_orders} valueStyle={{ color: '#3f8600' }} />
+                  <Statistic title="Закрыто за период" value={stats.closed_orders ?? stats.completed_orders} valueStyle={{ color: '#3f8600' }} />
                 </Col>
                 <Col span={12}>
-                  <Statistic title="Просрочено" value={stats.overdue_orders} valueStyle={{ color: stats.overdue_orders > 0 ? '#cf1322' : undefined }} />
+                  <Statistic title="В работе сейчас" value={stats.in_work ?? 0} />
                 </Col>
                 <Col span={12}>
-                  <Statistic title="Среднее время" value={stats.avg_completion_hours} suffix="ч" precision={1} />
+                  <Statistic title="Просрочено сейчас" value={stats.overdue_orders} valueStyle={{ color: stats.overdue_orders > 0 ? '#cf1322' : undefined }} />
                 </Col>
-                <Col span={24}>
-                  <Statistic title="Общая стоимость" value={stats.total_cost} suffix="₽" precision={2} valueStyle={{ color: '#1890ff' }} />
+                <Col span={12}>
+                  <Statistic title="Среднее выполнение" value={stats.avg_completion_hours} suffix="раб. ч" precision={1} />
+                </Col>
+                <Col span={12}>
+                  <Statistic title="Среднее принятие" value={(stats.avg_accept_hours ?? 0) as number} suffix="раб. ч" precision={1} />
                 </Col>
               </Row>
-              <Divider />
-              <Descriptions title="По типам" size="small" column={1}>
-                <Descriptions.Item label="Ремонт">{stats.by_type.repair}</Descriptions.Item>
-                <Descriptions.Item label="Подключение">{stats.by_type.connection}</Descriptions.Item>
-                <Descriptions.Item label="Продажа">{stats.by_type.sale}</Descriptions.Item>
+
+              {(stats.on_time != null || stats.late != null) && (
+                <>
+                  <Divider style={{ margin: '12px 0' }}>Сроки (SLA)</Divider>
+                  <Space wrap>
+                    <Tag color="green">В срок: {stats.on_time ?? 0}</Tag>
+                    <Tag color={(stats.late ?? 0) > 0 ? 'red' : 'default'}>С опозданием: {stats.late ?? 0}</Tag>
+                    {stats.on_time_percent != null && (
+                      <Tag color={stats.on_time_percent >= 90 ? 'green' : stats.on_time_percent >= 70 ? 'orange' : 'red'}>
+                        {stats.on_time_percent}% в срок
+                      </Tag>
+                    )}
+                  </Space>
+                </>
+              )}
+
+              <Divider style={{ margin: '12px 0' }}>Деньги</Divider>
+              <Row gutter={[12, 16]}>
+                <Col span={12}>
+                  <Statistic title="Стоимость закрытых заявок" value={stats.total_cost} suffix="₽" precision={2} valueStyle={{ color: '#1890ff' }} />
+                </Col>
+                <Col span={12}>
+                  <Statistic title="Принято оплат за период" value={stats.paid_total ?? 0} suffix="₽" precision={2} valueStyle={{ color: '#3f8600' }} />
+                </Col>
+                <Col span={12}>
+                  <Statistic
+                    title={`Наличные на руках${stats.cash_pending_count ? ` (${stats.cash_pending_count} заяв.)` : ''}`}
+                    value={stats.cash_pending ?? 0}
+                    suffix="₽"
+                    precision={2}
+                    valueStyle={{ color: (stats.cash_pending ?? 0) > 0 ? '#cf1322' : undefined }}
+                  />
+                </Col>
+                <Col span={12}>
+                  <Statistic
+                    title={`Сдано в кассу${stats.cash_submitted_count ? ` (${stats.cash_submitted_count} заяв.)` : ''}`}
+                    value={stats.cash_submitted ?? 0}
+                    suffix="₽"
+                    precision={2}
+                  />
+                </Col>
+              </Row>
+
+              {stats.payments_by_method && Object.keys(stats.payments_by_method).length > 0 && (
+                <div style={{ marginTop: 8 }}>
+                  {Object.entries(stats.payments_by_method).map(([m, sum]) => (
+                    <Tag key={m} color={m === 'cash' ? 'green' : 'blue'}>
+                      {m === 'cash' ? '💵 Наличные' : m === 'card' ? '💳 Карта' : m === 'transfer' ? '🏦 Перевод' : m === 'online' ? '🌐 Онлайн' : m}: {Number(sum).toLocaleString('ru-RU')} ₽
+                    </Tag>
+                  ))}
+                </div>
+              )}
+
+              <Divider style={{ margin: '12px 0' }}>По типам (создано за период)</Divider>
+              <Descriptions size="small" column={2}>
+                {Object.entries(stats.by_type || {}).map(([t, cnt]) => (
+                  <Descriptions.Item key={t} label={ORDER_TYPE_LABELS[t] || t}>{cnt}</Descriptions.Item>
+                ))}
               </Descriptions>
             </Card>
           )}          <Divider />

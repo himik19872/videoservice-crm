@@ -312,11 +312,26 @@ export interface MasterStats {
   master_name: string;
   total_orders: number;
   completed_orders: number;
+  closed_orders?: number;
+  confirmed_orders?: number;
   overdue_orders: number;
   avg_completion_hours: number;
+  avg_accept_hours?: number | null;
   total_cost: number;
-  by_type: { repair: number; connection: number; sale: number };
+  paid_total?: number;
+  payments_by_method?: Record<string, number>;
+  cash_pending?: number;
+  cash_pending_count?: number;
+  cash_submitted?: number;
+  cash_submitted_count?: number;
+  in_work?: number;
+  as_helper?: number;
+  on_time?: number;
+  late?: number;
+  on_time_percent?: number | null;
+  by_type: Record<string, number>;
   month: string;
+  period?: { date_from: string; date_to: string };
 }
 
 export interface Master {
