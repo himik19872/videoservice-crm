@@ -281,6 +281,10 @@ class MasterViewSet(viewsets.ModelViewSet):
                 'odometer_end': s.odometer_end,
                 'odometer_km': round(float(s.odometer_km or 0), 1),
                 'gps_km': round(float(s.gps_km or 0), 1),
+                'odometer_diff_km': (
+                    round(float(s.odometer_km or 0) - float(s.gps_km or 0), 1)
+                    if s.odometer_end is not None else None
+                ),
                 'total_cost': float(s.total_cost or 0),
             }
 
@@ -773,6 +777,22 @@ class MasterViewSet(viewsets.ModelViewSet):
         cash_total = round(float(payments_by_method.get('cash', 0) or 0), 2)
         card_total = round(paid_total - cash_total, 2)
 
+        # ── Одометр авто мастера (по закрытым сменам) + расхождение с GPS ──
+        from .models import WorkShift
+        odo_agg = WorkShift.objects.filter(
+            user=master.user,
+            started_at__date__range=(d_from, d_to),
+            odometer_end__isnull=False,
+        ).aggregate(odo=Sum('odometer_km'), gps=Sum('gps_km'), cnt=Count('id'))
+        odometer_km = round(float(odo_agg['odo'] or 0), 1)
+        shift_gps_km = round(float(odo_agg['gps'] or 0), 1)
+        odometer_shifts = odo_agg['cnt'] or 0
+        odometer_diff_km = round(odometer_km - shift_gps_km, 1)
+        odometer_diff_percent = (
+            round((odometer_km - shift_gps_km) / shift_gps_km * 100, 1)
+            if shift_gps_km else None
+        )
+
         closed_count = len(closed)
         return Response({
             'master_id': master.id,
@@ -810,6 +830,12 @@ class MasterViewSet(viewsets.ModelViewSet):
             'fuel_type': master.get_fuel_type_display(),
             'cash_total': cash_total,   # наличные за период
             'card_total': card_total,   # карта / безнал за период
+            # Одометр авто (вводит мастер в смене) — отдельная строка отчёта
+            'odometer_km': odometer_km,
+            'odometer_shifts': odometer_shifts,
+            'shift_gps_km': shift_gps_km,
+            'odometer_diff_km': odometer_diff_km,
+            'odometer_diff_percent': odometer_diff_percent,
         })
 
     @action(detail=True, methods=['get'])
@@ -1006,6 +1032,11 @@ class MasterViewSet(viewsets.ModelViewSet):
                 'card_total': 0.0,
                 'paid_total': 0.0,
                 'cash_on_hand': 0.0,
+                'odometer_km': 0.0,
+                'shift_gps_km': 0.0,
+                'odometer_shifts': 0,
+                'odometer_diff_km': 0.0,
+                'odometer_diff_percent': None,
                 '_hours': [],
             }
 
@@ -1063,6 +1094,26 @@ class MasterViewSet(viewsets.ModelViewSet):
                 row['distance_km'] = km_val
                 row['fuel_liters'] = liters
                 row['fuel_cost'] = round(liters * row['fuel_price'], 2)
+
+        # Одометр авто мастера (по закрытым сменам) + расхождение с GPS
+        from .models import WorkShift
+        odo_rows = WorkShift.objects.filter(
+            started_at__date__range=(d_from, d_to), odometer_end__isnull=False,
+        ).values('user__master_profile__id').annotate(
+            odo=Sum('odometer_km'), gps=Sum('gps_km'), cnt=Count('id'),
+        )
+        for r in odo_rows:
+            mid = r['user__master_profile__id']
+            if mid in rows:
+                odo = round(float(r['odo'] or 0), 1)
+                gps = round(float(r['gps'] or 0), 1)
+                rows[mid]['odometer_km'] = odo
+                rows[mid]['shift_gps_km'] = gps
+                rows[mid]['odometer_shifts'] = r['cnt'] or 0
+                rows[mid]['odometer_diff_km'] = round(odo - gps, 1)
+                rows[mid]['odometer_diff_percent'] = (
+                    round((odo - gps) / gps * 100, 1) if gps else None
+                )
 
         # Деньги за период (по дате оплаты)
         pay_qs = Payment.objects.filter(
@@ -1131,6 +1182,9 @@ class MasterViewSet(viewsets.ModelViewSet):
                 'distance_km': _sum('distance_km'),
                 'fuel_liters': _sum('fuel_liters'),
                 'fuel_cost': _sum('fuel_cost'),
+                'odometer_km': _sum('odometer_km'),
+                'shift_gps_km': _sum('shift_gps_km'),
+                'odometer_diff_km': _sum('odometer_diff_km'),
             },
         })
 
@@ -5848,9 +5902,11 @@ class WorkShiftViewSet(viewsets.ModelViewSet):
             shift.odometer_end = odometer_end
             if shift.odometer_start is not None:
                 shift.odometer_km = round(odometer_end - shift.odometer_start, 1)
-        elif shift.odometer_start is not None:
-            # Конечный пробег не введён — считаем пробег по GPS
-            shift.odometer_km = shift.gps_km
+            else:
+                shift.odometer_km = 0
+        else:
+            # Конечный пробег не введён — считаем только по GPS
+            shift.odometer_km = 0
 
         shift.hours_worked = round((now - shift.started_at).total_seconds() / 3600, 1)
         shift.save()

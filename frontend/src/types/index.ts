@@ -349,6 +349,12 @@ export interface MasterStats {
   fuel_type?: string;
   cash_total?: number;
   card_total?: number;
+  // Одометр авто (вводит мастер в сменах) и расхождение с GPS
+  odometer_km?: number;
+  odometer_shifts?: number;
+  shift_gps_km?: number;
+  odometer_diff_km?: number;
+  odometer_diff_percent?: number | null;
 }
 
 /** Строка отчёта по производительности мастеров */
@@ -377,6 +383,11 @@ export interface MasterPerformanceRow {
   distance_km: number;
   fuel_liters: number;
   fuel_cost: number;
+  odometer_km?: number;
+  shift_gps_km?: number;
+  odometer_shifts?: number;
+  odometer_diff_km?: number;
+  odometer_diff_percent?: number | null;
 }
 
 export interface Master {

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Typography, Card, Descriptions, Tag, Space, Button, Divider, Form, Input, Select, Switch, message, Spin, Popconfirm, Row, Col, Statistic, Table, Modal, InputNumber, Tabs, DatePicker, Avatar, Segmented } from 'antd';
+import { Typography, Card, Descriptions, Tag, Space, Button, Divider, Form, Input, Select, Switch, message, Spin, Popconfirm, Row, Col, Statistic, Table, Modal, InputNumber, Tabs, DatePicker, Avatar, Segmented, Tooltip } from 'antd';
 import { ArrowLeftOutlined, EditOutlined, DeleteOutlined, SaveOutlined, CloseOutlined, BarChartOutlined, ReloadOutlined, AimOutlined, ToolOutlined, ShopOutlined, ExportOutlined, ImportOutlined, CheckCircleOutlined, WarningOutlined, SendOutlined, QrcodeOutlined, KeyOutlined, UserOutlined } from '@ant-design/icons';
 import { QRCodeSVG } from 'qrcode.react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -667,6 +667,43 @@ const MasterDetailPage: React.FC = () => {
                 </Text>
               )}
 
+              <Divider style={{ margin: '12px 0' }}>Одометр автомобиля мастера</Divider>
+              <Row gutter={[12, 12]}>
+                <Col span={8}>
+                  <Statistic
+                    title={`Одометр авто${stats.odometer_shifts ? ` (${stats.odometer_shifts} см.)` : ''}`}
+                    value={stats.odometer_km ?? 0}
+                    suffix="км"
+                    precision={1}
+                    valueStyle={{ color: '#722ed1' }}
+                  />
+                </Col>
+                <Col span={8}>
+                  <Statistic title="Пробег по GPS за смены" value={stats.shift_gps_km ?? 0} suffix="км" precision={1} />
+                </Col>
+                <Col span={8}>
+                  <Statistic
+                    title="Расхождение с GPS"
+                    value={stats.odometer_diff_km ?? 0}
+                    suffix="км"
+                    precision={1}
+                    valueStyle={{
+                      color: Math.abs(stats.odometer_diff_percent ?? 0) > 20 ? '#cf1322' : '#3f8600',
+                    }}
+                  />
+                  {stats.odometer_diff_percent != null && (
+                    <Text type="secondary" style={{ fontSize: 11 }}>
+                      {stats.odometer_diff_percent > 0 ? '+' : ''}{stats.odometer_diff_percent}% к GPS
+                    </Text>
+                  )}
+                </Col>
+              </Row>
+              {(stats.odometer_shifts ?? 0) === 0 && (
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  Одометр не вводился — мастер вводит пробег с одометра при открытии и закрытии смены в приложении.
+                </Text>
+              )}
+
               <Divider style={{ margin: '12px 0' }}>По типам (создано за период)</Divider>
               <Descriptions size="small" column={2}>
                 {Object.entries(stats.by_type || {}).map(([t, cnt]) => (
@@ -985,6 +1022,21 @@ const MasterDetailPage: React.FC = () => {
               {
                 title: 'GPS, км', dataIndex: 'gps_km', key: 'gps', width: 90,
                 render: (v: number) => v ? Number(v).toFixed(1) : '—',
+              },
+              {
+                title: 'Расхождение', key: 'diff', width: 130,
+                render: (_: any, r: any) => {
+                  if (r.odometer_diff_km == null) return '—';
+                  const diff = Number(r.odometer_diff_km);
+                  const pct = r.gps_km ? Math.round((diff / r.gps_km) * 100) : null;
+                  return (
+                    <Tooltip title="Одометр минус GPS">
+                      <Text strong style={{ color: Math.abs(pct ?? 0) > 20 ? '#cf1322' : '#3f8600' }}>
+                        {diff > 0 ? '+' : ''}{diff.toFixed(1)} км{pct != null ? ` (${pct > 0 ? '+' : ''}${pct}%)` : ''}
+                      </Text>
+                    </Tooltip>
+                  );
+                },
               },
             ]}
           />

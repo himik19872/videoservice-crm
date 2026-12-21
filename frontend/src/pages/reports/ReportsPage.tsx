@@ -326,7 +326,7 @@ const ReportsPage: React.FC = () => {
                     rowKey="master_id"
                     size="small"
                     pagination={false}
-                    scroll={{ x: 1700 }}
+                    scroll={{ x: 1980 }}
                     summary={() => (
                       <Table.Summary.Row>
                         <Table.Summary.Cell index={0} colSpan={2}><Text strong>Итого</Text></Table.Summary.Cell>
@@ -341,6 +341,10 @@ const ReportsPage: React.FC = () => {
                         <Table.Summary.Cell index={10}>{Number(perfData.totals?.card_total || 0).toLocaleString('ru-RU')} ₽</Table.Summary.Cell>
                         <Table.Summary.Cell index={11}>{Number(perfData.totals?.cash_on_hand || 0).toLocaleString('ru-RU')} ₽</Table.Summary.Cell>
                         <Table.Summary.Cell index={12}>{Number(perfData.totals?.cost_total || 0).toLocaleString('ru-RU')} ₽</Table.Summary.Cell>
+                        <Table.Summary.Cell index={13}><Text strong>{Number(perfData.totals?.odometer_km || 0).toFixed(1)}</Text></Table.Summary.Cell>
+                        <Table.Summary.Cell index={14}>
+                          {Number(perfData.totals?.odometer_diff_km || 0) > 0 ? '+' : ''}{Number(perfData.totals?.odometer_diff_km || 0).toFixed(1)} км
+                        </Table.Summary.Cell>
                       </Table.Summary.Row>
                     )}
                     columns={[
@@ -402,6 +406,31 @@ const ReportsPage: React.FC = () => {
                       {
                         title: 'Сумма заявок, ₽', dataIndex: 'cost_total', key: 'cost', width: 130,
                         render: (v: number) => `${Number(v || 0).toLocaleString('ru-RU')} ₽`,
+                      },
+                      {
+                        title: 'Одометр авто, км', dataIndex: 'odometer_km', key: 'odo', width: 120,
+                        sorter: (a: any, b: any) => (a.odometer_km || 0) - (b.odometer_km || 0),
+                        render: (v: number, r: any) => v ? (
+                          <span>
+                            {Number(v).toFixed(1)}
+                            {r.odometer_shifts ? <div style={{ fontSize: 11, color: '#8c8c8c' }}>смен: {r.odometer_shifts}</div> : null}
+                          </span>
+                        ) : '—',
+                      },
+                      {
+                        title: 'Расхождение с GPS', key: 'diff', width: 140,
+                        sorter: (a: any, b: any) => Math.abs(a.odometer_diff_km || 0) - Math.abs(b.odometer_diff_km || 0),
+                        render: (_: any, r: any) => {
+                          if (!r.odometer_shifts) return '—';
+                          const diff = Number(r.odometer_diff_km || 0);
+                          const pct = r.shift_gps_km ? Math.round((diff / r.shift_gps_km) * 100) : null;
+                          return (
+                            <Text strong style={{ color: Math.abs(pct ?? 0) > 20 ? '#cf1322' : '#3f8600' }}>
+                              {diff > 0 ? '+' : ''}{diff.toFixed(1)} км
+                              {pct != null ? ` (${pct > 0 ? '+' : ''}${pct}%)` : ''}
+                            </Text>
+                          );
+                        },
                       },
                     ]}
                   />
