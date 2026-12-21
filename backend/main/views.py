@@ -104,6 +104,30 @@ class MasterViewSet(viewsets.ModelViewSet):
     filterset_fields = ['region', 'is_available']
     search_fields = ['user__username', 'user__first_name', 'user__last_name', 'phone']
 
+    def perform_update(self, serializer):
+        """При смене нормы расхода / цены топлива — пересчитать сохранённый пробег."""
+        old = Master.objects.filter(pk=serializer.instance.pk).values(
+            'fuel_consumption', 'fuel_price'
+        ).first() or {}
+        master = serializer.save()
+        changed = (
+            float(old.get('fuel_consumption') or 0) != float(master.fuel_consumption or 0)
+            or float(old.get('fuel_price') or 0) != float(master.fuel_price or 0)
+        )
+        if not changed:
+            return master
+        from .models import MasterDailyMileage
+        cons = float(master.fuel_consumption or 0)
+        price = float(master.fuel_price or 0)
+        rows = list(MasterDailyMileage.objects.filter(master=master))
+        for row in rows:
+            liters = round(float(row.distance_km or 0) * cons / 100.0, 2)
+            row.fuel_liters = liters
+            row.fuel_cost = round(liters * price, 2)
+        if rows:
+            MasterDailyMileage.objects.bulk_update(rows, ['fuel_liters', 'fuel_cost'])
+        return master
+
     # ══════════════════ Пробег и топливо (Traccar) ══════════════════
     @staticmethod
     def _period_start(day, period):
@@ -128,7 +152,6 @@ class MasterViewSet(viewsets.ModelViewSet):
                 date__gte=start, date__lte=day,
             ).values('master').annotate(
                 km=Sum('distance_km'), app_km=Sum('app_distance_km'),
-                liters=Sum('fuel_liters'), cost=Sum('fuel_cost'),
             )
         }
 
@@ -137,6 +160,11 @@ class MasterViewSet(viewsets.ModelViewSet):
         for master in masters:
             agg = totals.get(master.id, {})
             device = getattr(master, 'traccar_device', None)
+            km = round(float(agg.get('km') or 0), 2)
+            cons = float(master.fuel_consumption or 0)
+            price = float(master.fuel_price or 0)
+            # Топливо считаем от пробега по ТЕКУЩИМ норме и цене из карточки мастера
+            liters = round(km * cons / 100.0, 2)
             rows.append({
                 'master_id': master.id,
                 'master_name': master.user.get_full_name() or master.user.username,
@@ -144,11 +172,12 @@ class MasterViewSet(viewsets.ModelViewSet):
                 'region': master.region.name if master.region else '',
                 'vehicle_name': master.vehicle_name,
                 'fuel_type': master.get_fuel_type_display(),
-                'fuel_consumption': float(master.fuel_consumption or 0),
-                'distance_km': round(float(agg.get('km') or 0), 2),
+                'fuel_consumption': cons,
+                'fuel_price': price,
+                'distance_km': km,
                 'app_distance_km': round(float(agg.get('app_km') or 0), 2),
-                'fuel_liters': round(float(agg.get('liters') or 0), 2),
-                'fuel_cost': round(float(agg.get('cost') or 0), 2),
+                'fuel_liters': liters,
+                'fuel_cost': round(liters * price, 2),
                 'has_tracker': device is not None,
                 'is_online': bool(device and device.is_online),
                 'last_update': device.last_update.isoformat() if device and device.last_update else None,
@@ -192,8 +221,15 @@ class MasterViewSet(viewsets.ModelViewSet):
             'date', 'distance_km', 'app_distance_km', 'points_count',
             'fuel_liters', 'fuel_cost', 'first_point_at', 'last_point_at',
         ))
+        cons = float(master.fuel_consumption or 0)
+        price = float(master.fuel_price or 0)
         for row in rows:
             row['date'] = str(row['date'])
+            # Пересчитываем топливо по текущим норме и цене из карточки мастера
+            # (в БД могли сохраниться старые значения — их не показываем)
+            liters = round(float(row['distance_km'] or 0) * cons / 100.0, 2)
+            row['fuel_liters'] = liters
+            row['fuel_cost'] = round(liters * price, 2)
 
         device = getattr(master, 'traccar_device', None)
         return Response({
@@ -692,12 +728,12 @@ class MasterViewSet(viewsets.ModelViewSet):
             master=master, date__gte=d_from, date__lte=d_to,
         ).aggregate(
             km=Sum('distance_km'), app_km=Sum('app_distance_km'),
-            liters=Sum('fuel_liters'), cost=Sum('fuel_cost'),
         )
         distance_km = round(float(mileage_agg['km'] or 0), 2)
         app_distance_km = round(float(mileage_agg['app_km'] or 0), 2)
-        fuel_liters = round(float(mileage_agg['liters'] or 0), 2)
-        fuel_cost = round(float(mileage_agg['cost'] or 0), 2)
+        # Топливо считаем по текущим норме и цене из карточки мастера
+        fuel_liters = round(distance_km * float(master.fuel_consumption or 0) / 100.0, 2)
+        fuel_cost = round(fuel_liters * float(master.fuel_price or 0), 2)
         cash_total = round(float(payments_by_method.get('cash', 0) or 0), 2)
         card_total = round(paid_total - cash_total, 2)
 
@@ -980,16 +1016,17 @@ class MasterViewSet(viewsets.ModelViewSet):
             if sla_module.sla_state(o, now, cfg) == 'overdue':
                 rows[o.master_id]['overdue_now'] += 1
 
-        # Пробег и топливо
-        for mid, km, liters, cost in MasterDailyMileage.objects.filter(
+        # Пробег и топливо (литры и стоимость — от пробега по текущей норме и цене)
+        for mid, km in MasterDailyMileage.objects.filter(
             date__gte=d_from, date__lte=d_to,
-        ).values_list('master_id').annotate(
-            km=Sum('distance_km'), liters=Sum('fuel_liters'), cost=Sum('fuel_cost'),
-        ):
+        ).values_list('master_id').annotate(km=Sum('distance_km')):
             if mid in rows:
-                rows[mid]['distance_km'] = round(float(km or 0), 2)
-                rows[mid]['fuel_liters'] = round(float(liters or 0), 2)
-                rows[mid]['fuel_cost'] = round(float(cost or 0), 2)
+                row = rows[mid]
+                km_val = round(float(km or 0), 2)
+                liters = round(km_val * row['fuel_consumption'] / 100.0, 2)
+                row['distance_km'] = km_val
+                row['fuel_liters'] = liters
+                row['fuel_cost'] = round(liters * row['fuel_price'], 2)
 
         # Деньги за период (по дате оплаты)
         pay_qs = Payment.objects.filter(

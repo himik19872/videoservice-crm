@@ -644,6 +644,11 @@ const MasterDetailPage: React.FC = () => {
                   <Statistic title="Стоимость топлива" value={stats.fuel_cost ?? 0} suffix="₽" precision={2} />
                 </Col>
               </Row>
+              {(stats.distance_km ?? 0) > 0 && (stats.fuel_price ?? 0) === 0 && (
+                <Text type="warning" style={{ fontSize: 12 }}>
+                  ⚠ Цена топлива не задана — стоимость не считается. Укажите «Цена топлива (₽/л)» в карточке мастера.
+                </Text>
+              )}
 
               <Divider style={{ margin: '12px 0' }}>По типам (создано за период)</Divider>
               <Descriptions size="small" column={2}>
@@ -688,6 +693,13 @@ const MasterDetailPage: React.FC = () => {
               {mileage?.fuel_price ? ` · ${mileage.fuel_price} ₽/л` : ' · цена топлива не задана'}
               {mileage?.total_app_distance_km > 0 ? ` · по приложению ${mileage.total_app_distance_km} км` : ''}
             </div>
+            {(mileage?.total_distance_km ?? 0) > 0 && !mileage?.fuel_price && (
+              <div style={{ marginTop: 4 }}>
+                <Text type="warning" style={{ fontSize: 12 }}>
+                  ⚠ Цена топлива не задана — стоимость топлива не считается (укажите «Цена топлива (₽/л)» в карточке мастера)
+                </Text>
+              </div>
+            )}
             <Table
               style={{ marginTop: 8 }}
               dataSource={mileage?.days || []}
