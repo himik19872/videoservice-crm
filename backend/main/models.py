@@ -1730,6 +1730,28 @@ class MasterCashDebt(models.Model):
         return f'{self.master}: {self.amount} ₽ — {self.order.number} ({status})'
 
 
+class CashHandover(models.Model):
+    """Сдача кассы: кассир передаёт наличные генеральному директору (РКО)."""
+    number = models.CharField(max_length=40, unique=True, verbose_name=_('Номер РКО'))
+    amount = models.DecimalField(max_digits=12, decimal_places=2, verbose_name=_('Сумма'))
+    handed_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+                                  related_name='cash_handovers', verbose_name=_('Сдал (кассир)'))
+    received_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='cash_received_handovers', verbose_name=_('Получатель'))
+    recipient_name = models.CharField(max_length=255, blank=True, verbose_name=_('Кому выдано'))
+    basis = models.CharField(max_length=500, blank=True, verbose_name=_('Основание'))
+    notes = models.TextField(blank=True, verbose_name=_('Примечания'))
+    created_at = models.DateTimeField(default=timezone.now, verbose_name=_('Дата'))
+
+    class Meta:
+        verbose_name = _('Сдача кассы')
+        verbose_name_plural = _('Сдачи кассы')
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.number} — {self.amount} ₽ → {self.recipient_name}'
+
+
 class CashReceipt(models.Model):
     """Приходный кассовый ордер (ПКО): подтверждение поступления денег в кассу"""
     KIND_CHOICES = [
@@ -1747,6 +1769,8 @@ class CashReceipt(models.Model):
     basis = models.CharField(max_length=500, blank=True, verbose_name=_('Основание'))
     received_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
                                     related_name='cash_receipts', verbose_name=_('Принял (кассир)'))
+    handover = models.ForeignKey('CashHandover', on_delete=models.SET_NULL, null=True, blank=True,
+                                 related_name='receipts', verbose_name=_('Сдача кассы'))
     notes = models.TextField(blank=True, verbose_name=_('Примечания'))
     created_at = models.DateTimeField(default=timezone.now, verbose_name=_('Дата'))
 

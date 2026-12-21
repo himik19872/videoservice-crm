@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Card, Table, Tabs, Tag, Button, Space, Typography, Row, Col, Statistic,
-  Modal, Input, message, Alert, Empty, Spin, Popconfirm,
+  Modal, Input, message, Alert, Empty, Spin, Popconfirm, DatePicker, Select,
 } from 'antd';
 import {
   ReloadOutlined, PrinterOutlined, CheckCircleOutlined, DollarOutlined,
-  CreditCardOutlined, BankOutlined, TeamOutlined,
+  CreditCardOutlined, BankOutlined, TeamOutlined, SendOutlined,
 } from '@ant-design/icons';
+import dayjs from 'dayjs';
 import api from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { can } from '../../utils/access';
@@ -97,6 +98,21 @@ const CashRegisterPage: React.FC = () => {
   // Только что сформированный ПКО
   const [receipt, setReceipt] = useState<Receipt | null>(null);
 
+  // Сдача кассы генеральному директору (РКО)
+  const [box, setBox] = useState<any>(null);
+  const [boxLoading, setBoxLoading] = useState(false);
+  const [handoverModal, setHandoverModal] = useState(false);
+  const [handoverIds, setHandoverIds] = useState<number[]>([]);
+  const [handoverRecipient, setHandoverRecipient] = useState<number | null>(null);
+  const [handoverNotes, setHandoverNotes] = useState('');
+  const [handoverBusy, setHandoverBusy] = useState(false);
+  const [handoverResult, setHandoverResult] = useState<any>(null);
+
+  // Отчёт по платежам на карту
+  const [reportRange, setReportRange] = useState<any>([dayjs().startOf('month'), dayjs()]);
+  const [cardReport, setCardReport] = useState<any>(null);
+  const [reportLoading, setReportLoading] = useState(false);
+
   const loadQueue = useCallback(async () => {
     setLoading(true);
     try {
@@ -137,7 +153,108 @@ const CashRegisterPage: React.FC = () => {
   useEffect(() => {
     if (tab === 'receipts') loadReceipts();
     if (tab === 'all') loadPayments();
-  }, [tab, loadReceipts, loadPayments]);
+    if (tab === 'box') loadBox();
+    if (tab === 'card_report') loadCardReport();
+  }, [tab]);
+
+  const loadBox = useCallback(async () => {
+    setBoxLoading(true);
+    try {
+      const res = await api.get('/cash/box/');
+      setBox(res.data);
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || 'Не удалось загрузить кассу');
+    } finally {
+      setBoxLoading(false);
+    }
+  }, []);
+
+  const loadCardReport = useCallback(async (range?: any) => {
+    const r = range !== undefined ? range : reportRange;
+    setReportLoading(true);
+    try {
+      const params: any = {};
+      if (r && r[0] && r[1]) {
+        params.date_from = r[0].format('YYYY-MM-DD');
+        params.date_to = r[1].format('YYYY-MM-DD');
+      }
+      const res = await api.get('/cash/card_report/', { params });
+      setCardReport(res.data);
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || 'Не удалось сформировать отчёт');
+    } finally {
+      setReportLoading(false);
+    }
+  }, [reportRange]);
+
+  /** Открыть печатную форму с токеном */
+  const openPrint = async (url: string, errMsg: string) => {
+    try {
+      const token = localStorage.getItem('token');
+      const response = await fetch(url, { headers: { Authorization: `Token ${token}` } });
+      const html = await response.text();
+      if (!response.ok) {
+        message.error(errMsg);
+        return;
+      }
+      const w = window.open('', '_blank');
+      if (w) {
+        w.document.write(html);
+        w.document.close();
+      }
+    } catch (e) {
+      message.error('Ошибка печати');
+    }
+  };
+
+  const printHandover = (id: number) => openPrint(`/api/cash/handovers/${id}/print/`, 'Не удалось сформировать РКО');
+
+  const printCardReport = () => {
+    const params = new URLSearchParams();
+    if (reportRange && reportRange[0] && reportRange[1]) {
+      params.set('date_from', reportRange[0].format('YYYY-MM-DD'));
+      params.set('date_to', reportRange[1].format('YYYY-MM-DD'));
+    }
+    openPrint(`/api/cash/card_report/print/?${params.toString()}`, 'Не удалось сформировать отчёт');
+  };
+
+  const openHandoverModal = () => {
+    const ids = (box?.receipts_in_box || []).map((r: any) => r.id);
+    setHandoverIds(ids);
+    setHandoverRecipient(box?.recipients?.[0]?.id ?? null);
+    setHandoverNotes('');
+    setHandoverModal(true);
+  };
+
+  const handoverReceipts = (box?.receipts_in_box || []).filter((r: any) => handoverIds.includes(r.id));
+  const handoverSum = handoverReceipts.reduce((s: number, r: any) => s + Number(r.amount || 0), 0);
+
+  const submitHandover = async () => {
+    if (!handoverRecipient) {
+      message.warning('Выберите получателя');
+      return;
+    }
+    if (!handoverIds.length) {
+      message.warning('Выберите ордера для сдачи');
+      return;
+    }
+    setHandoverBusy(true);
+    try {
+      const res = await api.post('/cash/handover/', {
+        received_by_id: handoverRecipient,
+        receipt_ids: handoverIds,
+        notes: handoverNotes,
+      });
+      message.success(`Сдано ${money(res.data.amount)} · ${res.data.handover.number}`);
+      setHandoverModal(false);
+      setHandoverResult(res.data.handover);
+      await loadBox();
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || 'Не удалось оформить сдачу кассы');
+    } finally {
+      setHandoverBusy(false);
+    }
+  };
 
   /** Печать приходного кассового ордера */
   const printReceipt = async (id: number) => {
@@ -364,6 +481,55 @@ const CashRegisterPage: React.FC = () => {
     },
   ];
 
+  const reportColumns: any[] = [
+    { title: 'Дата', dataIndex: 'confirmed_at_display', key: 'd', width: 150, render: (v: string, r: any) => v || r.paid_at_display },
+    {
+      title: 'Заявка', dataIndex: 'order_number', key: 'o', width: 160,
+      render: (v: string, r: any) => (
+        <span>
+          <Text strong>{v}</Text>
+          {r.client_name && <div style={{ fontSize: 12, color: '#8c8c8c' }}>{r.client_name}</div>}
+        </span>
+      ),
+    },
+    { title: 'Мастер', dataIndex: 'master_name', key: 'm', width: 170, render: (v: string) => v || '—' },
+    {
+      title: 'Способ', dataIndex: 'method_display', key: 'method', width: 120,
+      render: (v: string, r: any) => (
+        <Tag color={r.method === 'card' ? 'blue' : 'purple'}>{methodIcons[r.method] || '💳'} {v}</Tag>
+      ),
+    },
+    {
+      title: 'Сумма', dataIndex: 'amount', key: 'a', width: 120,
+      render: (v: number) => <Text strong>{money(v)}</Text>,
+    },
+    { title: 'ПКО', dataIndex: 'receipt_number', key: 'r', width: 160, render: (v: string) => v || '—' },
+    { title: 'Подтвердил', dataIndex: 'confirmed_by_name', key: 'c', width: 160, render: (v: string) => v || '—' },
+  ];
+
+  const boxReceiptColumns: any[] = [
+    { title: 'ПКО', dataIndex: 'number', key: 'number', width: 170, render: (v: string) => <Text strong>{v}</Text> },
+    { title: 'Дата', dataIndex: 'created_at_display', key: 'date', width: 150 },
+    { title: 'От кого', dataIndex: 'payer_name', key: 'payer', render: (v: string, r: Receipt) => v || r.master_name || '—' },
+    { title: 'Основание', dataIndex: 'basis', key: 'basis', ellipsis: true },
+    { title: 'Сумма', dataIndex: 'amount', key: 'amount', width: 130, render: (v: number) => <Text strong>{money(v)}</Text> },
+  ];
+
+  const handoverColumns: any[] = [
+    { title: 'РКО', dataIndex: 'number', key: 'number', width: 170, render: (v: string) => <Text strong>{v}</Text> },
+    { title: 'Дата', dataIndex: 'created_at_display', key: 'date', width: 150 },
+    { title: 'Сумма', dataIndex: 'amount', key: 'amount', width: 140, render: (v: number) => <Text strong style={{ color: '#cf1322' }}>{money(v)}</Text> },
+    { title: 'Получено', dataIndex: 'recipient_name', key: 'rec', width: 200 },
+    { title: 'Сдал', dataIndex: 'handed_by_name', key: 'hand', width: 170 },
+    { title: 'Ордеров', dataIndex: 'receipts_count', key: 'cnt', width: 90 },
+    {
+      title: '', key: 'act', width: 120,
+      render: (_: any, r: any) => (
+        <Button icon={<PrinterOutlined />} onClick={() => printHandover(r.id)}>Печать</Button>
+      ),
+    },
+  ];
+
   return (
     <div>
       <Title level={3}>💼 Касса</Title>
@@ -413,7 +579,7 @@ const CashRegisterPage: React.FC = () => {
             <div style={{ marginBottom: 12 }}>
               <Text type="secondary">Обновление очереди</Text>
             </div>
-            <Button icon={<ReloadOutlined />} onClick={() => { loadQueue(); loadReceipts(); loadPayments(); }} loading={loading}>
+            <Button icon={<ReloadOutlined />} onClick={() => { loadQueue(); loadReceipts(); loadPayments(); if (tab === 'box') loadBox(); if (tab === 'card_report') loadCardReport(); }} loading={loading}>
               Обновить
             </Button>
           </Card>
@@ -505,6 +671,137 @@ const CashRegisterPage: React.FC = () => {
                   pagination={{ pageSize: 20 }}
                   columns={cardColumns}
                 />
+              ),
+            },
+            {
+              key: 'box',
+              label: (
+                <span>
+                  <BankOutlined /> Сдача кассы
+                  {(box?.balance || 0) > 0 && (
+                    <Tag color="gold" style={{ marginLeft: 6 }}>{money(box.balance)}</Tag>
+                  )}
+                </span>
+              ),
+              children: boxLoading ? <Spin /> : (
+                <div>
+                  <Row gutter={16} style={{ marginBottom: 16 }}>
+                    <Col xs={24} sm={8}>
+                      <Statistic
+                        title="Остаток наличных в кассе"
+                        value={box?.balance || 0}
+                        precision={2}
+                        suffix="₽"
+                        valueStyle={{ color: (box?.balance || 0) > 0 ? '#cf1322' : '#3f8600' }}
+                      />
+                    </Col>
+                    <Col xs={24} sm={8}>
+                      <Statistic title="Принято от мастеров (всего)" value={box?.incoming_total || 0} precision={2} suffix="₽" />
+                    </Col>
+                    <Col xs={24} sm={8}>
+                      <Statistic title="Сдано директору (всего)" value={box?.handed_total || 0} precision={2} suffix="₽" />
+                    </Col>
+                  </Row>
+
+                  <Space style={{ marginBottom: 12 }} wrap>
+                    <Button
+                      type="primary"
+                      icon={<SendOutlined />}
+                      disabled={!canManage || !(box?.receipts_in_box_count > 0)}
+                      onClick={openHandoverModal}
+                    >
+                      Сдать кассу генеральному директору {box?.balance ? `(${money(box.balance)})` : ''}
+                    </Button>
+                    <Button icon={<ReloadOutlined />} onClick={loadBox}>Обновить</Button>
+                  </Space>
+
+                  {!canManage && (
+                    <Alert
+                      type="info"
+                      showIcon
+                      style={{ marginBottom: 12 }}
+                      message="Сдать кассу может сотрудник с правом «Финансы: управление»"
+                    />
+                  )}
+
+                  <Card size="small" title={`Ордера в кассе — ещё не сданы (${box?.receipts_in_box_count || 0})`} style={{ marginBottom: 16 }}>
+                    {(box?.receipts_in_box || []).length === 0
+                      ? <Empty description="В кассе нет наличных" />
+                      : <Table dataSource={box.receipts_in_box} rowKey="id" size="small" pagination={false} columns={boxReceiptColumns} />}
+                  </Card>
+
+                  <Card size="small" title="История сдачи кассы (РКО)">
+                    {(box?.handovers || []).length === 0
+                      ? <Empty description="Сдач кассы ещё не было" />
+                      : <Table dataSource={box.handovers} rowKey="id" size="small" pagination={{ pageSize: 10 }} columns={handoverColumns} />}
+                  </Card>
+                </div>
+              ),
+            },
+            {
+              key: 'card_report',
+              label: <span><CreditCardOutlined /> Отчёт по карте</span>,
+              children: (
+                <div>
+                  <Space wrap style={{ marginBottom: 12 }}>
+                    <DatePicker.RangePicker
+                      value={reportRange}
+                      onChange={(v) => setReportRange(v)}
+                      format="DD.MM.YYYY"
+                      allowClear={false}
+                    />
+                    <Button type="primary" onClick={() => loadCardReport()} loading={reportLoading}>
+                      Сформировать
+                    </Button>
+                    <Button icon={<PrinterOutlined />} onClick={printCardReport}>
+                      Печать отчёта
+                    </Button>
+                  </Space>
+
+                  {cardReport && (
+                    <>
+                      <Row gutter={16} style={{ marginBottom: 12 }}>
+                        <Col xs={24} sm={8}>
+                          <Statistic title="Подтверждено за период" value={cardReport.total} precision={2} suffix="₽" valueStyle={{ color: '#1677ff' }} />
+                        </Col>
+                        <Col xs={24} sm={8}>
+                          <Statistic title="Платежей" value={cardReport.count} />
+                        </Col>
+                        <Col xs={24} sm={8}>
+                          <Statistic
+                            title="Ждут подтверждения кассы"
+                            value={cardReport.pending_total}
+                            precision={2}
+                            suffix="₽"
+                            valueStyle={{ color: cardReport.pending_count > 0 ? '#fa8c16' : undefined }}
+                          />
+                        </Col>
+                      </Row>
+
+                      {cardReport.by_method && Object.keys(cardReport.by_method).length > 0 && (
+                        <div style={{ marginBottom: 12 }}>
+                          {Object.entries(cardReport.by_method).map(([m, sum]) => (
+                            <Tag key={m} color={m === 'card' ? 'blue' : 'purple'} style={{ marginBottom: 4 }}>
+                              {methodIcons[m] || '💳'} {m === 'card' ? 'Карта' : m === 'transfer' ? 'Перевод' : m === 'online' ? 'Онлайн' : m}: {money(sum as number)}
+                            </Tag>
+                          ))}
+                        </div>
+                      )}
+
+                      <Card size="small" title={`Платежи на карту (подтверждены кассой): ${cardReport.count}`} style={{ marginBottom: 16 }}>
+                        {cardReport.count === 0
+                          ? <Empty description="За период нет подтверждённых платежей на карту" />
+                          : <Table dataSource={cardReport.items} rowKey="id" size="middle" pagination={{ pageSize: 20 }} columns={reportColumns} />}
+                      </Card>
+
+                      {cardReport.pending_count > 0 && (
+                        <Card size="small" title={`Ещё не подтверждены: ${cardReport.pending_count}`}>
+                          <Table dataSource={cardReport.pending} rowKey="id" size="small" pagination={{ pageSize: 10 }} columns={reportColumns} />
+                        </Card>
+                      )}
+                    </>
+                  )}
+                </div>
               ),
             },
             {
@@ -677,6 +974,126 @@ const CashRegisterPage: React.FC = () => {
                 Нажмите «Печать ПКО» — откроется форма КО-1 для принтера.
               </Text>
             </Popconfirm>
+          </div>
+        )}
+      </Modal>
+
+      {/* Сдача кассы генеральному директору */}
+      <Modal
+        title="Сдача кассы генеральному директору"
+        open={handoverModal}
+        onCancel={() => setHandoverModal(false)}
+        onOk={submitHandover}
+        okText={`Сдать ${money(handoverSum)} и оформить РКО`}
+        cancelText="Отмена"
+        okButtonProps={{ disabled: !handoverIds.length || !handoverRecipient }}
+        confirmLoading={handoverBusy}
+        width={760}
+      >
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message={`Наличных в кассе: ${money(box?.balance || 0)}`}
+          description="Отметьте ордера, которые передаёте, и выберите получателя. После подтверждения будет сформирован расходный кассовый ордер (РКО)."
+        />
+
+        <div style={{ marginBottom: 12 }}>
+          <Text type="secondary">Кому сдаём (получатель)</Text>
+          <Select
+            style={{ width: '100%', marginTop: 4 }}
+            value={handoverRecipient}
+            onChange={setHandoverRecipient}
+            placeholder="Выберите получателя"
+            options={(box?.recipients || []).map((r: any) => ({
+              value: r.id,
+              label: `${r.name} — ${r.role_display}`,
+            }))}
+          />
+          {(box?.recipients || []).length === 0 && (
+            <Text type="danger" style={{ fontSize: 12 }}>
+              Не найден пользователь с ролью «Генеральный директор»
+            </Text>
+          )}
+        </div>
+
+        <Table
+          dataSource={box?.receipts_in_box || []}
+          rowKey="id"
+          size="small"
+          pagination={false}
+          rowSelection={{
+            selectedRowKeys: handoverIds,
+            onChange: (keys) => setHandoverIds(keys as number[]),
+          }}
+          columns={[
+            { title: 'ПКО', dataIndex: 'number', key: 'n', width: 160 },
+            { title: 'Дата', dataIndex: 'created_at_display', key: 'd', width: 140 },
+            { title: 'От кого', dataIndex: 'payer_name', key: 'p', render: (v: string, r: Receipt) => v || r.master_name || '—' },
+            {
+              title: 'Сумма', dataIndex: 'amount', key: 'a', width: 120,
+              render: (v: number) => <Text strong>{money(v)}</Text>,
+            },
+          ]}
+          summary={() => (
+            <Table.Summary.Row>
+              <Table.Summary.Cell index={0} colSpan={3}><Text strong>Выбрано к сдаче</Text></Table.Summary.Cell>
+              <Table.Summary.Cell index={3}>
+                <Text strong style={{ color: '#cf1322' }}>{money(handoverSum)}</Text>
+              </Table.Summary.Cell>
+            </Table.Summary.Row>
+          )}
+        />
+
+        <div style={{ marginTop: 12 }}>
+          <Text type="secondary">Примечание (необязательно)</Text>
+          <TextArea
+            rows={2}
+            value={handoverNotes}
+            onChange={e => setHandoverNotes(e.target.value)}
+            placeholder="Например: сдача кассы за неделю"
+          />
+        </div>
+      </Modal>
+
+      {/* Сформированный РКО */}
+      <Modal
+        title="✅ Расходный кассовый ордер сформирован"
+        open={!!handoverResult}
+        onCancel={() => setHandoverResult(null)}
+        footer={[
+          <Button key="close" onClick={() => setHandoverResult(null)}>Закрыть</Button>,
+          <Button
+            key="print"
+            type="primary"
+            icon={<PrinterOutlined />}
+            onClick={() => handoverResult && printHandover(handoverResult.id)}
+          >
+            Печать РКО
+          </Button>,
+        ]}
+        width={520}
+      >
+        {handoverResult && (
+          <div>
+            <p style={{ fontSize: 16, marginBottom: 6 }}>
+              <Text strong>РКО {handoverResult.number}</Text>
+            </p>
+            <p style={{ fontSize: 15, margin: '4px 0' }}>
+              Сумма: <Text strong style={{ fontSize: 18, color: '#cf1322' }}>{money(handoverResult.amount)}</Text>
+            </p>
+            <p style={{ fontSize: 13, margin: '4px 0' }}>
+              <Text type="secondary">Получатель:</Text> {handoverResult.recipient_name || '—'}
+            </p>
+            <p style={{ fontSize: 13, margin: '4px 0' }}>
+              <Text type="secondary">Сдал:</Text> {handoverResult.handed_by_name || '—'}
+            </p>
+            <p style={{ fontSize: 13, margin: '4px 0' }}>
+              <Text type="secondary">Ордеров:</Text> {handoverResult.receipts_count}
+            </p>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              Нажмите «Печать РКО» — откроется форма для принтера.
+            </Text>
           </div>
         )}
       </Modal>

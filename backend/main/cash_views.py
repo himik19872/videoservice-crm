@@ -19,7 +19,7 @@
 from decimal import Decimal
 
 from django.db import transaction
-from django.db.models import Sum, Count
+from django.db.models import Sum, Count, Q
 from django.db.models.functions import TruncDate
 from django.http import HttpResponse
 from django.utils import timezone
@@ -27,7 +27,7 @@ from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-from .models import Master, Payment, MasterCashDebt, CashReceipt, LegalEntity
+from .models import Master, Payment, MasterCashDebt, CashReceipt, CashHandover, LegalEntity
 from .permissions import user_has
 
 CARD_METHODS = ('card', 'transfer', 'online')
@@ -157,6 +157,69 @@ def _receipt_dict(r):
         'created_at': r.created_at.isoformat(),
         'created_at_display': timezone.localtime(r.created_at).strftime('%d.%m.%Y %H:%M'),
         'payments_count': r.payments.count(),
+    }
+
+
+def _next_number(model, prefix):
+    """Следующий номер документа: РКО-2026-00001, ПКО-2026-00001 и т.п."""
+    year = timezone.localdate().year
+    base = f'{prefix}-{year}-'
+    last = (
+        model.objects.filter(number__startswith=base)
+        .order_by('-number')
+        .values_list('number', flat=True)
+        .first()
+    )
+    seq = 0
+    if last:
+        try:
+            seq = int(last.rsplit('-', 1)[-1])
+        except (ValueError, IndexError):
+            seq = 0
+    while True:
+        seq += 1
+        number = f'{base}{seq:05d}'
+        if not model.objects.filter(number=number).exists():
+            return number
+
+
+def _handover_dict(h):
+    return {
+        'id': h.id,
+        'number': h.number,
+        'amount': float(h.amount),
+        'handed_by_name': _user_name(h.handed_by),
+        'received_by_id': h.received_by_id,
+        'recipient_name': h.recipient_name or _user_name(h.received_by),
+        'basis': h.basis,
+        'notes': h.notes,
+        'created_at': h.created_at.isoformat(),
+        'created_at_display': timezone.localtime(h.created_at).strftime('%d.%m.%Y %H:%M'),
+        'receipts_count': h.receipts.count(),
+    }
+
+
+def _payment_dict(p):
+    """Платёж для отчёта по карте."""
+    order = p.order
+    return {
+        'id': p.id,
+        'order_id': p.order_id,
+        'order_number': order.number if order else '',
+        'client_name': _client_name(order),
+        'master_name': _master_name(p.collected_by_master),
+        'method': p.payment_method,
+        'method_display': p.get_payment_method_display(),
+        'amount': float(p.amount),
+        'paid_at': p.paid_at.isoformat(),
+        'paid_at_display': timezone.localtime(p.paid_at).strftime('%d.%m.%Y %H:%M'),
+        'confirmed_by_name': _user_name(p.cashier_confirmed_by),
+        'confirmed_at_display': (
+            timezone.localtime(p.cashier_confirmed_at).strftime('%d.%m.%Y %H:%M')
+            if p.cashier_confirmed_at else ''
+        ),
+        'receipt_id': p.receipt_id,
+        'receipt_number': p.receipt.number if p.receipt_id else '',
     }
 
 
@@ -605,3 +668,411 @@ class CashRegisterViewSet(viewsets.ViewSet):
             'pending': pending,
             'submitted': submitted,
         })
+
+    # ── Касса: остаток и сдача генеральному директору ────────────────────
+
+    @staticmethod
+    def _period(request):
+        """Период отчёта: date_from/date_to (по умолчанию — текущий месяц)."""
+        from datetime import datetime as _dt
+        today = timezone.localdate()
+        date_from = (request.query_params.get('date_from') or '').strip()
+        date_to = (request.query_params.get('date_to') or '').strip()
+        try:
+            d_from = _dt.strptime(date_from, '%Y-%m-%d').date() if date_from else today.replace(day=1)
+            d_to = _dt.strptime(date_to, '%Y-%m-%d').date() if date_to else today
+        except ValueError:
+            d_from, d_to = today.replace(day=1), today
+        if d_to < d_from:
+            d_from, d_to = d_to, d_from
+        return d_from, d_to
+
+    @action(detail=False, methods=['get'], url_path='box')
+    def box(self, request):
+        """Состояние кассы: остаток наличных, ордера в кассе, история сдачи."""
+        if not user_has(request.user, 'payments_view'):
+            return Response({'error': 'Нет права «Финансы»'}, status=403)
+
+        cash_receipts = CashReceipt.objects.filter(kind='cash_master')
+        incoming_total = cash_receipts.aggregate(s=Sum('amount'))['s'] or 0
+        handed_total = CashHandover.objects.aggregate(s=Sum('amount'))['s'] or 0
+        balance = float(incoming_total) - float(handed_total)
+
+        in_box_qs = (
+            cash_receipts.filter(handover__isnull=True)
+            .select_related('master__user', 'received_by')
+            .order_by('created_at')
+        )
+        in_box = [_receipt_dict(r) for r in in_box_qs]
+
+        handovers_qs = (
+            CashHandover.objects.select_related('handed_by', 'received_by')
+            .order_by('-created_at')[:100]
+        )
+        handovers = [_handover_dict(h) for h in handovers_qs]
+
+        from django.contrib.auth.models import User as AuthUser
+        recipients = []
+        for u in AuthUser.objects.filter(is_active=True).select_related('profile').order_by('last_name', 'first_name'):
+            role = getattr(getattr(u, 'profile', None), 'role', '')
+            if role in ('general_director', 'admin'):
+                recipients.append({
+                    'id': u.id,
+                    'name': (u.get_full_name() or u.username).strip(),
+                    'role': role,
+                    'role_display': 'Генеральный директор' if role == 'general_director' else 'Администратор',
+                })
+
+        return Response({
+            'incoming_total': round(float(incoming_total), 2),
+            'handed_total': round(float(handed_total), 2),
+            'balance': round(balance, 2),
+            'receipts_in_box': in_box,
+            'receipts_in_box_count': len(in_box),
+            'handovers': handovers,
+            'recipients': recipients,
+        })
+
+    @action(detail=False, methods=['post'], url_path='handover')
+    def make_handover(self, request):
+        """Кассир сдаёт наличные из кассы генеральному директору (РКО)."""
+        if not user_has(request.user, 'payments_manage'):
+            return Response({'error': 'Нет права «Финансы: управление»'}, status=403)
+
+        from django.contrib.auth.models import User as AuthUser
+
+        received_by_id = request.data.get('received_by_id')
+        recipient = None
+        if received_by_id:
+            try:
+                recipient = AuthUser.objects.select_related('profile').filter(id=int(received_by_id)).first()
+            except (TypeError, ValueError):
+                recipient = None
+        if not recipient:
+            return Response({'error': 'Укажите получателя (генерального директора)'}, status=400)
+
+        receipt_ids = request.data.get('receipt_ids')
+        qs = CashReceipt.objects.filter(kind='cash_master', handover__isnull=True)
+        if receipt_ids is not None:
+            try:
+                ids = [int(x) for x in receipt_ids]
+            except (TypeError, ValueError):
+                return Response({'error': 'Некорректный список ордеров'}, status=400)
+            if not ids:
+                return Response({'error': 'Не выбраны ордера для сдачи'}, status=400)
+            qs = qs.filter(id__in=ids)
+
+        receipts = list(qs.order_by('created_at'))
+        if not receipts:
+            return Response({'error': 'Нет наличных в кассе для сдачи'}, status=400)
+
+        amount = sum(r.amount for r in receipts)
+        numbers = [r.number for r in receipts]
+        basis = 'Сдача наличных из кассы'
+        if numbers:
+            basis += ': ' + ', '.join(numbers[:30])
+            if len(numbers) > 30:
+                basis += f' и ещё {len(numbers) - 30}'
+        recipient_name = (recipient.get_full_name() or recipient.username).strip()
+        notes = (request.data.get('notes') or '').strip()
+
+        with transaction.atomic():
+            ho = CashHandover.objects.create(
+                number=_next_number(CashHandover, 'РКО'),
+                amount=amount,
+                handed_by=request.user,
+                received_by=recipient,
+                recipient_name=recipient_name,
+                basis=basis[:500],
+                notes=notes,
+            )
+            CashReceipt.objects.filter(id__in=[r.id for r in receipts]).update(handover=ho)
+
+        return Response({
+            'ok': True,
+            'amount': float(amount),
+            'receipts_count': len(receipts),
+            'handover': _handover_dict(ho),
+        })
+
+    @action(detail=False, methods=['get'], url_path='handovers')
+    def handovers(self, request):
+        """Журнал сдачи кассы (РКО)."""
+        if not user_has(request.user, 'payments_view'):
+            return Response({'error': 'Нет права «Финансы»'}, status=403)
+
+        d_from, d_to = self._period(request)
+        qs = CashHandover.objects.select_related('handed_by', 'received_by').filter(
+            created_at__date__range=(d_from, d_to)
+        )
+        total = qs.aggregate(s=Sum('amount'))['s'] or 0
+        items = [_handover_dict(h) for h in qs.order_by('-created_at')[:300]]
+        return Response({
+            'period': {'date_from': d_from.isoformat(), 'date_to': d_to.isoformat()},
+            'count': qs.count(),
+            'total': float(total),
+            'items': items,
+        })
+
+    @action(detail=False, methods=['get'], url_path='handovers/(?P<handover_id>[^/.]+)/print')
+    def print_handover(self, request, handover_id=None):
+        """Печатная форма расходного кассового ордера (РКО)."""
+        if not user_has(request.user, 'payments_view'):
+            return HttpResponse('Нет права на печать РКО', status=403, content_type='text/html; charset=utf-8')
+
+        ho = CashHandover.objects.select_related('handed_by', 'received_by').filter(pk=handover_id).first()
+        if not ho:
+            return HttpResponse('Ордер не найден', status=404, content_type='text/html; charset=utf-8')
+
+        from .views import amount_in_words
+        from html import escape
+
+        le = LegalEntity.objects.filter(is_default=True).first() or LegalEntity.objects.first()
+        org = ''
+        if le:
+            org = escape(le.name or '')
+            requisites = []
+            if le.inn:
+                requisites.append(f'ИНН {escape(le.inn)}')
+            if le.kpp:
+                requisites.append(f'КПП {escape(le.kpp)}')
+            if le.ogrn:
+                requisites.append(f'ОГРН {escape(le.ogrn)}')
+            if requisites:
+                org += '<div class="small">' + ' · '.join(requisites) + '</div>'
+        if not org:
+            org = 'Видео Сервис'
+
+        total = float(ho.amount)
+        words = amount_in_words(total)
+        dt = timezone.localtime(ho.created_at)
+        date_str = dt.strftime('%d.%m.%Y')
+        number = escape(ho.number)
+        recipient = escape(ho.recipient_name or _user_name(ho.received_by) or '—')
+        basis = escape(ho.basis or '—')
+        cashier = escape(_user_name(ho.handed_by) or '—')
+        notes = escape(ho.notes or '')
+
+        html = f'''<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Расходный кассовый ордер {number}</title>
+<style>
+  @page {{ size: A4; margin: 15mm; }}
+  body {{ font-family: 'Times New Roman', Times, serif; font-size: 14px; color: #000; }}
+  .org {{ font-size: 15px; font-weight: bold; margin-bottom: 14px; border-bottom: 2px solid #000; padding-bottom: 8px; }}
+  .small {{ font-weight: normal; font-size: 12px; }}
+  .title {{ text-align: center; font-size: 18px; font-weight: bold; letter-spacing: 1px; margin: 18px 0 4px; }}
+  .subtitle {{ text-align: center; font-size: 12px; margin-bottom: 14px; }}
+  table.k {{ width: 100%; border-collapse: collapse; margin-bottom: 10px; }}
+  table.k td {{ border: 1px solid #000; padding: 6px 8px; vertical-align: top; }}
+  table.k td.lbl {{ width: 32%; font-size: 12px; background: #f3f3f3; }}
+  .num {{ font-variant-numeric: tabular-nums; white-space: nowrap; }}
+  .line {{ border-bottom: 1px solid #000; display: inline-block; min-width: 150px; }}
+  .signs {{ margin-top: 22px; display: flex; justify-content: space-between; font-size: 13px; }}
+  .signs .sig {{ width: 45%; }}
+  .muted {{ color: #555; font-size: 12px; }}
+  .print-btn {{ margin-top: 18px; }}
+  @media print {{ .no-print {{ display: none; }} }}
+</style>
+</head>
+<body>
+  <div class="org">{org}</div>
+
+  <div class="title">РАСХОДНЫЙ КАССОВЫЙ ОРДЕР № {number}</div>
+  <div class="subtitle">Форма по ОКУД 0310002 · от {date_str} г.</div>
+
+  <table class="k">
+    <tr><td class="lbl">Организация</td><td>{org}</td></tr>
+    <tr><td class="lbl">Выдать</td><td><b>{recipient}</b></td></tr>
+    <tr><td class="lbl">Основание</td><td>{basis}</td></tr>
+    <tr><td class="lbl">Сумма</td><td class="num"><b>{_money(total)}</b></td></tr>
+    <tr><td class="lbl">Сумма прописью</td><td>{escape(words)}</td></tr>
+    {f'<tr><td class="lbl">Примечание</td><td>{notes}</td></tr>' if notes else ''}
+  </table>
+
+  <div class="signs">
+    <div class="sig">Руководитель: <span class="line"></span> / {recipient} /</div>
+    <div class="sig">Кассир: <span class="line"></span> / {cashier} /</div>
+  </div>
+  <div class="signs" style="margin-top: 14px;">
+    <div class="sig">Получил: <span class="line"></span> / {recipient} /</div>
+    <div class="sig">«___» ____________ 20___ г.</div>
+  </div>
+
+  <div class="no-print print-btn">
+    <button onclick="window.print()" style="padding:10px 20px;font-size:14px;cursor:pointer;">🖨 Печать</button>
+  </div>
+</body>
+</html>'''
+        return HttpResponse(html, content_type='text/html; charset=utf-8')
+
+    # ── Отчёт кассира по платежам на карту ───────────────────────────────
+
+    @action(detail=False, methods=['get'], url_path='card_report')
+    def card_report(self, request):
+        """Отчёт по безналичным платежам, подтверждённым кассой за период."""
+        if not user_has(request.user, 'payments_view'):
+            return Response({'error': 'Нет права «Финансы»'}, status=403)
+
+        d_from, d_to = self._period(request)
+        qs = (
+            Payment.objects.filter(
+                is_received=True, cashier_confirmed=True, payment_method__in=CARD_METHODS,
+            ).filter(
+                Q(cashier_confirmed_at__date__range=(d_from, d_to)) |
+                Q(cashier_confirmed_at__isnull=True, paid_at__date__range=(d_from, d_to))
+            )
+            .select_related('order', 'order__client', 'collected_by_master__user',
+                            'cashier_confirmed_by', 'receipt')
+            .order_by('cashier_confirmed_at', 'paid_at')
+        )
+        items = []
+        total = 0.0
+        by_method = {}
+        for p in qs:
+            item = _payment_dict(p)
+            items.append(item)
+            total += item['amount']
+            by_method[item['method']] = round(by_method.get(item['method'], 0) + item['amount'], 2)
+
+        pending_qs = (
+            Payment.objects.filter(
+                is_received=True, cashier_confirmed=False, payment_method__in=CARD_METHODS,
+            )
+            .select_related('order', 'order__client', 'collected_by_master__user')
+            .order_by('paid_at')
+        )
+        pending = []
+        pending_total = 0.0
+        for p in pending_qs[:200]:
+            item = _payment_dict(p)
+            pending.append(item)
+            pending_total += item['amount']
+
+        return Response({
+            'period': {'date_from': d_from.isoformat(), 'date_to': d_to.isoformat()},
+            'count': len(items),
+            'total': round(total, 2),
+            'by_method': by_method,
+            'items': items,
+            'pending_count': len(pending),
+            'pending_total': round(pending_total, 2),
+            'pending': pending,
+        })
+
+    @action(detail=False, methods=['get'], url_path='card_report/print')
+    def print_card_report(self, request):
+        """Печатная форма отчёта кассира по платежам на карту."""
+        if not user_has(request.user, 'payments_view'):
+            return HttpResponse('Нет права на отчёт', status=403, content_type='text/html; charset=utf-8')
+
+        d_from, d_to = self._period(request)
+        qs = (
+            Payment.objects.filter(
+                is_received=True, cashier_confirmed=True, payment_method__in=CARD_METHODS,
+            ).filter(
+                Q(cashier_confirmed_at__date__range=(d_from, d_to)) |
+                Q(cashier_confirmed_at__isnull=True, paid_at__date__range=(d_from, d_to))
+            )
+            .select_related('order', 'order__client', 'collected_by_master__user',
+                            'cashier_confirmed_by', 'receipt')
+            .order_by('cashier_confirmed_at', 'paid_at')
+        )
+        rows = []
+        total = 0.0
+        by_method = {}
+        for p in qs:
+            d = _payment_dict(p)
+            total += d['amount']
+            by_method[d['method']] = round(by_method.get(d['method'], 0) + d['amount'], 2)
+            rows.append(d)
+
+        from html import escape
+        from .views import amount_in_words
+
+        user = request.user
+        cashier_name = escape(_user_name(user) or '—')
+        rows_html = ''.join(
+            f"""<tr>
+              <td class="num">{i}</td>
+              <td>{escape(r['confirmed_at_display'] or r['paid_at_display'])}</td>
+              <td>{escape(r['order_number'])}</td>
+              <td>{escape(r['client_name'] or '—')}</td>
+              <td>{escape(r['master_name'] or '—')}</td>
+              <td>{escape(r['method_display'])}</td>
+              <td class="num">{_money(r['amount'])}</td>
+              <td>{escape(r['receipt_number'] or '—')}</td>
+            </tr>"""
+            for i, r in enumerate(rows, start=1)
+        )
+        if not rows_html:
+            rows_html = '<tr><td colspan="8" style="text-align:center;padding:16px;">Платежей за период нет</td></tr>'
+
+        by_method_html = ' · '.join(
+            f'{escape(METHOD_LABELS.get(m, m))}: {_money(s)}' for m, s in by_method.items()
+        ) or '—'
+
+        html = f'''<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Отчёт кассира по платежам на карту</title>
+<style>
+  @page {{ size: A4 landscape; margin: 12mm; }}
+  body {{ font-family: 'Times New Roman', Times, serif; font-size: 13px; color: #000; }}
+  h1 {{ font-size: 18px; margin: 0 0 4px; }}
+  .sub {{ font-size: 13px; margin-bottom: 12px; color: #333; }}
+  table {{ width: 100%; border-collapse: collapse; }}
+  th, td {{ border: 1px solid #000; padding: 5px 7px; }}
+  th {{ background: #f0f0f0; font-size: 12px; }}
+  .num {{ text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }}
+  .totals {{ margin-top: 14px; font-size: 14px; }}
+  .words {{ font-size: 13px; margin-top: 4px; }}
+  .signs {{ margin-top: 30px; display: flex; justify-content: space-between; font-size: 13px; }}
+  .signs .sig {{ width: 45%; }}
+  .line {{ border-bottom: 1px solid #000; display: inline-block; min-width: 160px; }}
+  .print-btn {{ margin-top: 16px; }}
+  @media print {{ .no-print {{ display: none; }} }}
+</style>
+</head>
+<body>
+  <h1>Отчёт кассира по платежам на карту</h1>
+  <div class="sub">Период: {d_from.strftime('%d.%m.%Y')} — {d_to.strftime('%d.%m.%Y')} · Платежей: {len(rows)}</div>
+
+  <table>
+    <thead>
+      <tr>
+        <th style="width:36px;">№</th>
+        <th>Дата поступления</th>
+        <th>Заявка</th>
+        <th>Клиент</th>
+        <th>Мастер</th>
+        <th>Способ</th>
+        <th style="width:110px;">Сумма</th>
+        <th>Ордер (ПКО)</th>
+      </tr>
+    </thead>
+    <tbody>
+      {rows_html}
+    </tbody>
+  </table>
+
+  <div class="totals">
+    <b>Итого: {_money(total)}</b> ({len(rows)} платежей)<br/>
+    <span>По способам: {by_method_html}</span>
+  </div>
+  <div class="words">{escape(amount_in_words(total)) if total else '—'}</div>
+
+  <div class="signs">
+    <div class="sig">Кассир: <span class="line"></span> / {cashier_name} /</div>
+    <div class="sig">Проверил (гл. бухгалтер/директор): <span class="line"></span></div>
+  </div>
+
+  <div class="no-print print-btn">
+    <button onclick="window.print()" style="padding:10px 20px;font-size:14px;cursor:pointer;">🖨 Печать отчёта</button>
+  </div>
+</body>
+</html>'''
+        return HttpResponse(html, content_type='text/html; charset=utf-8')

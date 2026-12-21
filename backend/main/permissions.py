@@ -264,8 +264,11 @@ USER_ACTION_RULES = [
 CASH_ACTION_RULES = [
     (re.compile(r'^/api/cash/my_debts/?$'), None),
     (re.compile(r'^/api/cash/queue/?$'), 'payments_view'),
+    (re.compile(r'^/api/cash/box/?$'), 'payments_view'),
     (re.compile(r'^/api/cash/(receipts|receipts/\d+/print)/?$'), 'payments_view'),
-    (re.compile(r'^/api/cash/(accept_master|confirm_card)/?$'), 'payments_manage'),
+    (re.compile(r'^/api/cash/(handovers|handovers/\d+/print)/?$'), 'payments_view'),
+    (re.compile(r'^/api/cash/(card_report|card_report/print)/?$'), 'payments_view'),
+    (re.compile(r'^/api/cash/(accept_master|confirm_card|handover)/?$'), 'payments_manage'),
 ]
 
 
