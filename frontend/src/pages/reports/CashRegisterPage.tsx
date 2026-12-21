@@ -187,22 +187,42 @@ const CashRegisterPage: React.FC = () => {
     }
   }, [reportRange]);
 
-  /** Открыть печатную форму с токеном */
+  /** Открыть печатную форму с токеном.
+   *  Окно открываем СРАЗУ (синхронно в обработчике клика), а содержимое
+   *  дописываем после загрузки — иначе браузер блокирует попап и окно пустое. */
   const openPrint = async (url: string, errMsg: string) => {
+    const w = window.open('', '_blank');
+    if (!w) {
+      message.error('Браузер заблокировал окно печати — разрешите всплывающие окна для сайта');
+      return;
+    }
+    try {
+      w.document.write(
+        '<html><head><meta charset="utf-8"><title>Печать…</title></head>' +
+        '<body style="font-family:Arial,sans-serif;padding:24px;color:#555">Формируем документ…</body></html>'
+      );
+      w.document.close();
+    } catch { /* окно могло ещё не создаться */ }
     try {
       const token = localStorage.getItem('token');
       const response = await fetch(url, { headers: { Authorization: `Token ${token}` } });
       const html = await response.text();
       if (!response.ok) {
+        try {
+          w.document.body.innerHTML =
+            `<p style="font-family:Arial,sans-serif;padding:24px;color:#cf1322">${errMsg}</p>`;
+        } catch { /* ignore */ }
         message.error(errMsg);
         return;
       }
-      const w = window.open('', '_blank');
-      if (w) {
-        w.document.write(html);
-        w.document.close();
-      }
+      w.document.open();
+      w.document.write(html);
+      w.document.close();
     } catch (e) {
+      try {
+        w.document.body.innerHTML =
+          '<p style="font-family:Arial,sans-serif;padding:24px;color:#cf1322">Ошибка печати</p>';
+      } catch { /* ignore */ }
       message.error('Ошибка печати');
     }
   };
@@ -257,26 +277,8 @@ const CashRegisterPage: React.FC = () => {
   };
 
   /** Печать приходного кассового ордера */
-  const printReceipt = async (id: number) => {
-    try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`/api/cash/receipts/${id}/print/`, {
-        headers: { Authorization: `Token ${token}` },
-      });
-      const html = await response.text();
-      if (!response.ok) {
-        message.error('Не удалось сформировать печатную форму ПКО');
-        return;
-      }
-      const w = window.open('', '_blank');
-      if (w) {
-        w.document.write(html);
-        w.document.close();
-      }
-    } catch (e) {
-      message.error('Ошибка печати');
-    }
-  };
+  const printReceipt = (id: number) =>
+    openPrint(`/api/cash/receipts/${id}/print/`, 'Не удалось сформировать печатную форму ПКО');
 
   const openAccept = (m: MasterGroup) => {
     setAcceptMaster(m);

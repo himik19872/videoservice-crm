@@ -2991,38 +2991,136 @@ class ReportViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'])
     def dashboard(self, request):
         """
-        Сводка за месяц: мастера + диспетчеры.
-        Оставлено для совместимости со старым фронтом — считает то же,
-        что /reports/statistics/, но в «плоском» виде.
+        Сводка для главной страницы: заявки, деньги, мастера.
+
+        Все счётчики считаются на сервере. Раньше фронтенд тянул только первую
+        страницу /orders/ и /payments/ (по 100 записей) и считал статистику из
+        них — из-за этого цифры на главной были неверными.
         """
+        from django.db.models import Q
+        from . import sla as sla_module
+        from .permissions import is_executor, region_scope
+
         today = timezone.localdate()
+        week_start = today - timedelta(days=today.weekday())
+        DONE = sla_module.DONE_STATUSES
+        ACTIVE = sla_module.ACTIVE_STATUSES
+
+        master_self = None
+        if is_executor(request.user):
+            master_self = getattr(request.user, 'master_profile', None)
+        region = None if master_self is not None else region_scope(request.user)
+
+        def scope(qs):
+            if master_self is not None:
+                return qs.filter(Q(master=master_self) | Q(helpers=master_self))
+            if region:
+                return qs.filter(region=region)
+            return qs
+
+        def by_master(qs):
+            if master_self is not None:
+                return {master_self.id: qs.distinct().count()}
+            return {
+                mid: c for mid, c in qs.exclude(master__isnull=True)
+                .values_list('master_id').annotate(c=Count('id'))
+            }
+
+        # ── Заявки ───────────────────────────────────────────────────
+        qs_all = scope(Order.objects.all())
+        qs_active = scope(Order.objects.filter(status__in=ACTIVE))
+        qs_done_today = scope(Order.objects.filter(status__in=DONE, completed_at__date=today))
+        qs_done_week = scope(
+            Order.objects.filter(status__in=DONE, completed_at__date__range=(week_start, today))
+        )
+
+        # ── Деньги ──────────────────────────────────────────────────
+        debts_qs = MasterCashDebt.objects.filter(is_paid_to_office=False)
+        if master_self is not None:
+            debts_qs = debts_qs.filter(master=master_self)
+        elif region:
+            debts_qs = debts_qs.filter(master__region=region)
+        cash_by_master = {
+            mid: float(s or 0)
+            for mid, s in debts_qs.values_list('master_id').annotate(s=Sum('amount'))
+        }
+
+        pay_qs = Payment.objects.filter(is_received=True)
+        if master_self is not None:
+            pay_qs = pay_qs.filter(Q(collected_by_master=master_self) | Q(order__master=master_self))
+        elif region:
+            pay_qs = pay_qs.filter(order__region=region)
+        received_today = pay_qs.filter(paid_at__date=today).aggregate(s=Sum('amount'))['s'] or 0
+        received_week = pay_qs.filter(
+            paid_at__date__range=(week_start, today)
+        ).aggregate(s=Sum('amount'))['s'] or 0
+
+        # ── Мастера ──────────────────────────────────────────────────
         stats_response = self.statistics(request)
         data = getattr(stats_response, 'data', stats_response) or {}
+        stat_masters = {r['master_id']: r for r in data.get('masters', [])}
+
+        in_work_by = by_master(qs_active)
+        done_today_by = by_master(qs_done_today)
+        done_week_by = by_master(qs_done_week)
+
+        masters_qs = Master.objects.select_related('user', 'user__profile', 'region')
+        if master_self is not None:
+            masters_qs = masters_qs.filter(id=master_self.id)
+        elif region:
+            masters_qs = masters_qs.filter(region=region)
 
         master_stats = []
-        for row in data.get('masters', []):
+        for master in masters_qs:
+            row = stat_masters.get(master.id, {})
+            profile = getattr(master.user, 'profile', None)
             mileage = 0
             try:
                 from .models import TraccarMileage
                 mileage = TraccarMileage.objects.filter(
-                    master_id=row['master_id'],
+                    master_id=master.id,
                     synced_at__date__gte=today.replace(day=1),
                 ).aggregate(s=Sum('distance_km'))['s'] or 0
             except Exception:
                 mileage = 0
+            shift_started = getattr(profile, 'shift_started_at', None)
             master_stats.append({
-                'master_id': row['master_id'],
-                'master_name': row['master_name'],
-                'total_month': row['assigned'],
-                'accepted': row['accepted'],
-                'completed': row['completed'],
-                'in_work': row['in_work'],
-                'as_helper': row['as_helper'],
-                'on_time_percent': row['on_time_percent'],
-                'avg_completion_hours': row['avg_completion_hours'],
-                'completion_rate': row['on_time_percent'] or 0,
+                'master_id': master.id,
+                'master_name': str(master),
+                'region': master.region.name if master.region_id else '',
+                'is_on_shift': bool(getattr(profile, 'is_on_shift', False)),
+                'shift_started_at': shift_started.isoformat() if shift_started else None,
+                # за текущий месяц (используется на странице «Отчёты»)
+                'total_month': row.get('assigned', 0),
+                'assigned': row.get('assigned', 0),
+                'accepted': row.get('accepted', 0),
+                'completed': row.get('completed', 0),
+                'as_helper': row.get('as_helper', 0),
+                'on_time_percent': row.get('on_time_percent'),
+                'avg_completion_hours': row.get('avg_completion_hours'),
+                'completion_rate': row.get('on_time_percent') or 0,
                 'mileage_km': round(mileage, 1),
+                # оперативные цифры для главной
+                'in_work': in_work_by.get(master.id, 0),
+                'done_today': done_today_by.get(master.id, 0),
+                'done_week': done_week_by.get(master.id, 0),
+                'cash_on_hand': round(cash_by_master.get(master.id, 0), 2),
             })
+
+        master_stats.sort(key=lambda r: (-r['in_work'], -r['done_today'], r['master_name']))
+
+        summary = {
+            'total_orders': qs_all.distinct().count(),
+            'new_orders': qs_all.filter(status='new').distinct().count(),
+            'in_work': qs_active.distinct().count(),
+            'completed_today': qs_done_today.distinct().count(),
+            'completed_week': qs_done_week.distinct().count(),
+            'cash_on_hand': round(sum(cash_by_master.values()), 2),
+            'received_today': round(float(received_today), 2),
+            'received_week': round(float(received_week), 2),
+            'masters_on_shift': sum(1 for m in master_stats if m['is_on_shift']),
+            'total_masters': len(master_stats),
+        }
 
         dp_stats = [{
             'dispatcher_id': row['dispatcher_id'],
@@ -3036,7 +3134,7 @@ class ReportViewSet(viewsets.ModelViewSet):
         return Response({
             'date': today.isoformat(),
             'period': data.get('period'),
-            'summary': data.get('summary'),
+            'summary': summary,
             'masters': master_stats,
             'dispatchers': dp_stats,
         })

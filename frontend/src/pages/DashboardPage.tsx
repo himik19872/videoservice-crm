@@ -5,8 +5,6 @@ import {
   UsergroupAddOutlined, DollarOutlined, EnvironmentOutlined,
   DashboardOutlined, ReloadOutlined, DownloadOutlined, QrcodeOutlined,
 } from '@ant-design/icons';
-import { useAuth } from '../contexts/AuthContext';
-import { can } from '../utils/access';
 import api from '../services/api';
 import MasterMapMulti from '../components/MasterMapMulti';
 import dayjs from 'dayjs';
@@ -31,7 +29,6 @@ interface MasterStats {
 }
 
 const DashboardPage: React.FC = () => {
-  const { user } = useAuth();
   const [mastersData, setMastersData] = useState<MasterStats[]>([]);
   const [loading, setLoading] = useState(true);
   const [gpsLoading, setGpsLoading] = useState(false);
@@ -50,73 +47,52 @@ const DashboardPage: React.FC = () => {
   const fetchDashboard = async () => {
     setLoading(true);
     try {
-      // Оплаты запрашиваем только если есть право — иначе страница падала с 403
-      const canViewPayments = can(user, 'payments_view');
       const empty = { data: [] as any[] };
 
-      const [dashRes, locRes, ordersRes, paymentsRes] = await Promise.all([
+      // Все счётчики считает сервер (/reports/dashboard/) — раньше фронт
+      // тянул только первую страницу заявок и оплат, и цифры были неверные
+      const [dashRes, locRes] = await Promise.all([
         api.get('/reports/dashboard/'),
         api.get('/masters/locations/').catch(() => empty),
-        api.get('/orders/?page_size=500').catch(() => empty),
-        canViewPayments ? api.get('/payments/?page_size=500').catch(() => empty) : Promise.resolve(empty),
       ]);
 
-      const dashboard = dashRes.data;
+      const dashboard = dashRes.data || {};
       const locations = locRes.data || [];
-      const orders = ordersRes.data.results || ordersRes.data || [];
-      const payments = paymentsRes.data.results || paymentsRes.data || [];
-
-      const today = dayjs().startOf('day');
-      const weekStart = dayjs().startOf('week');
+      const s = dashboard.summary || {};
 
       const masterStats: MasterStats[] = (dashboard.masters || []).map((m: any) => {
-        const loc = Array.isArray(locations) ? locations.find((l: any) => l.master_id === m.master_id) : null;
-        const masterOrders = orders.filter((o: any) => {
-          const mid = o.master_info?.id || o.master?.id;
-          return mid === m.master_id;
-        });
-        const masterPayments = payments.filter((p: any) => {
-          const order = orders.find((o: any) => o.id === p.order);
-          const mid = order?.master_info?.id || order?.master?.id;
-          return mid === m.master_id && p.is_received && !p.is_submitted_to_office;
-        });
-        const cashOnHand = masterPayments.reduce((s: number, p: any) => s + (Number(p.amount) || 0), 0);
-        const todayOrders = masterOrders.filter((o: any) => dayjs(o.completed_at || o.created_at).isAfter(today));
-        const weekOrders = masterOrders.filter((o: any) => dayjs(o.completed_at || o.created_at).isAfter(weekStart));
-
+        const loc = Array.isArray(locations)
+          ? locations.find((l: any) => l.master_id === m.master_id)
+          : null;
         return {
           master_id: m.master_id,
           master_name: m.master_name,
-          region: m.region || m.region_name || '',
-          is_on_shift: m.is_on_shift || false,
+          region: m.region || '',
+          is_on_shift: !!m.is_on_shift,
           last_online: loc?.last_update || null,
-          lat: loc?.lat || null,
-          lon: loc?.lon || null,
-          speed: loc?.speed || null,
+          lat: loc?.lat ?? null,
+          lon: loc?.lon ?? null,
+          speed: loc?.speed ?? null,
           active_orders: m.in_work || 0,
-          done_today: todayOrders.filter((o: any) => ['completed', 'confirmed'].includes(o.status)).length,
-          done_week: weekOrders.filter((o: any) => ['completed', 'confirmed'].includes(o.status)).length,
-          cash_on_hand: cashOnHand,
+          done_today: m.done_today || 0,
+          done_week: m.done_week || 0,
+          cash_on_hand: Number(m.cash_on_hand) || 0,
           shift_started_at: m.shift_started_at || null,
-          is_online: loc?.is_online !== false,
+          is_online: loc ? loc.is_online !== false : false,
         };
       });
 
-      const totalCashOnHand = masterStats.reduce((s, m) => s + m.cash_on_hand, 0);
-      const todayPayments = payments.filter((p: any) => dayjs(p.paid_at).isAfter(today) && p.is_received);
-      const weekPayments = payments.filter((p: any) => dayjs(p.paid_at).isAfter(weekStart) && p.is_received);
-
       setMastersData(masterStats);
       setSummary({
-        totalOrders: orders.length,
-        newOrders: orders.filter((o: any) => o.status === 'new').length,
-        inProgress: orders.filter((o: any) => ['assigned', 'accepted', 'in_progress', 'paused', 'need_help'].includes(o.status)).length,
-        completedToday: orders.filter((o: any) => ['completed', 'confirmed'].includes(o.status) && dayjs(o.completed_at || o.confirmed_at).isAfter(today)).length,
-        totalCashOnHand,
-        totalCashToday: todayPayments.reduce((s: number, p: any) => s + (Number(p.amount) || 0), 0),
-        totalCashWeek: weekPayments.reduce((s: number, p: any) => s + (Number(p.amount) || 0), 0),
-        mastersOnShift: masterStats.filter(m => m.is_on_shift).length,
-        totalMasters: masterStats.length,
+        totalOrders: s.total_orders || 0,
+        newOrders: s.new_orders || 0,
+        inProgress: s.in_work || 0,
+        completedToday: s.completed_today || 0,
+        totalCashOnHand: Number(s.cash_on_hand) || 0,
+        totalCashToday: Number(s.received_today) || 0,
+        totalCashWeek: Number(s.received_week) || 0,
+        mastersOnShift: s.masters_on_shift || 0,
+        totalMasters: s.total_masters || masterStats.length,
       });
     } catch (e) {
       console.error('Ошибка загрузки дашборда:', e);
@@ -198,7 +174,7 @@ const DashboardPage: React.FC = () => {
               </Space>
             }
             bodyStyle={{ padding: 0 }}>
-            <MasterMapMulti masters={mastersData.filter(m => m.lat != null && m.lon != null)} height="400px" />
+            <MasterMapMulti masters={mastersData.filter(m => m.lat != null && m.lon != null) as any} height="400px" />
           </Card>
         </Col>
         <Col span={10}>
