@@ -4,6 +4,7 @@ import { EyeOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import api from '../../services/api';
+import { fetchAllOrders } from '../../utils/orders';
 import type { Order } from '../../types';
 import dayjs from 'dayjs';
 
@@ -25,8 +26,8 @@ const MasterOrdersPage: React.FC = () => {
   const fetchOrders = async () => {
     setLoading(true);
     try {
-      const response = await api.get('/orders/');
-      setOrders(response.data.results || response.data);
+      const { orders: all } = await fetchAllOrders();
+      setOrders(all);
     } catch (error) {
       message.error('Ошибка загрузки заявок');
     } finally {

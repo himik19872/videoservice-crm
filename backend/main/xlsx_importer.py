@@ -261,6 +261,63 @@ def _safe_float(s: str) -> float:
         return 0.0
 
 
+# ─── Кеш нормализации адресов: DaData — на дом, а не на каждую строку ───
+
+_ADDRESS_CACHE = {}   # ключ «дом без квартиры» → результат normalize_address
+_REGION_CACHE = {}    # код региона → Region
+
+# «кв. 12», «Квартира 12а», «комн. 3», «к. 12/2» — квартира отрезается от адреса
+_APT_RE = re.compile(
+    r'(?:,|\s)\s*(?:кв\.?|квартира|комн\.?|комната|к\.)\s*([0-9]+[a-zA-Zа-яА-Я]?(?:[/-][0-9]+)?)',
+    re.IGNORECASE,
+)
+
+
+def _split_house_key(raw_address: str):
+    """Возвращает (ключ дома без квартиры, номер квартиры)."""
+    text = (raw_address or '').strip()
+    apartment = ''
+    match = _APT_RE.search(text)
+    if match:
+        apartment = match.group(1)
+        text = text[:match.start()]
+    key = re.sub(r'[\s,;.]+', ' ', text).strip().lower()
+    return key, apartment
+
+
+def _normalize_address_by_house(raw_address: str, stats: dict = None) -> dict:
+    """Нормализация адреса через DaData с кешем по уникальному дому.
+
+    В файле ЕРЦ десятки тысяч строк, но домов в разы меньше. Запрос к DaData
+    делаем один раз на дом (адрес без номера квартиры), остальные строки
+    берут результат из кеша — это экономит дневной лимит API и ускоряет импорт.
+    """
+    if not raw_address:
+        return {'success': False}
+
+    key, apartment = _split_house_key(raw_address)
+    if not key:
+        if stats is not None:
+            stats['dadata_calls'] = stats.get('dadata_calls', 0) + 1
+        return normalize_address(raw_address)
+
+    cached = _ADDRESS_CACHE.get(key)
+    if cached is not None:
+        if stats is not None:
+            stats['dadata_cache_hits'] = stats.get('dadata_cache_hits', 0) + 1
+    else:
+        cached = normalize_address(key)
+        if stats is not None:
+            stats['dadata_calls'] = stats.get('dadata_calls', 0) + 1
+        _ADDRESS_CACHE[key] = cached
+
+    result = dict(cached)
+    # Квартиру берём из исходной строки — в запрос к DaData она не попадала
+    if apartment and not result.get('apartment'):
+        result['apartment'] = apartment
+    return result
+
+
 # ─── Прямой парсер адресов ERC (Коммунар / СПб) ───────────────────
 
 def _parse_erc_address(raw_address: str) -> dict:
@@ -484,7 +541,7 @@ def _find_data_start(ws, fmt: str) -> int:
 # ─── Главная функция импорта ─────────────────────────────────────
 
 def _get_or_create_region(city: str, dadata_region: str):
-    """Определяет код региона по городу/области."""
+    """Определяет код региона по городу/области (с кешем — не бьёт БД на каждой строке)."""
     from .models import Region
     # Маппинг: название → код
     REGION_MAP = {
@@ -502,15 +559,23 @@ def _get_or_create_region(city: str, dadata_region: str):
             code = c
             region_name = n
             break
+    cached = _REGION_CACHE.get(code)
+    if cached is not None:
+        return cached
     region, _ = Region.objects.get_or_create(code=code, defaults={'name': region_name, 'country': 'Россия'})
+    _REGION_CACHE[code] = region
     return region
 
 
-def import_xlsx_file(file_path: str, source_filename: str = '', period_date: date = None):
+def import_xlsx_file(file_path: str, source_filename: str = '', period_date: date = None,
+                     progress_cb=None):
     """
     Импорт XLSX ЕРЦ с полной адресной иерархией:
       Страна(Россия) → Регион(78/47) → Район → Город → Улица → Дом → Корпус → Квартира
     Общежития: если в одной квартире несколько л/с → is_dormitory=True.
+
+    progress_cb(processed_rows, total_rows, stats) — вызывается каждые 500 строк,
+    чтобы фронтенд видел проценты, а не только время.
     """
     wb = load_workbook(file_path, data_only=True)
     ws = wb.active
@@ -524,6 +589,7 @@ def import_xlsx_file(file_path: str, source_filename: str = '', period_date: dat
         'buildings_created': 0, 'entrances_created': 0,
         'erc_created': 0, 'erc_updated': 0, 'dormitories': 0,
         'skipped': 0, 'errors': [], 'failed_rows': [],
+        'dadata_calls': 0, 'dadata_cache_hits': 0,
     }
 
     if period_date is None:
@@ -533,6 +599,24 @@ def import_xlsx_file(file_path: str, source_filename: str = '', period_date: dat
     account_map = {}
     for c in Client.objects.exclude(personal_account_number='').iterator():
         account_map[c.personal_account_number] = c
+
+    # ── Кеши на время импорта ───────────────────────────────────────
+    # Главное: DaData вызывается не на строку, а на УНИКАЛЬНЫЙ ДОМ.
+    # В файле 36 тыс. строк, но домов в разы меньше — экономим лимит API.
+    _ADDRESS_CACHE.clear()
+    _REGION_CACHE.clear()
+    building_cache = {}      # (city, street, house, building) → Building
+    mc_cache = {}            # source → ManagementCompany
+    entrance_cache = {}      # (building_id, number) → BuildingEntrance
+    apartment_cache = {}     # (building_id, number) → Apartment
+
+    # Один запрос вместо проверки «есть ли другие л/с в квартире» на каждой строке:
+    # (building_id, apartment) → set(личных счетов)
+    apt_accounts = {}
+    for b_id, apt_num, acc in Client.objects.exclude(apartment='').values_list(
+        'building_id', 'apartment', 'personal_account_number'
+    ).iterator(chunk_size=5000):
+        apt_accounts.setdefault((b_id, apt_num), set()).add(acc)
 
     for r in range(data_start, ws.max_row + 1):
         try:
@@ -585,7 +669,7 @@ def import_xlsx_file(file_path: str, source_filename: str = '', period_date: dat
                     parts.append(f'кв {pre_apt}')
                 raw_for_dadata = ', '.join(parts)
 
-                addr = normalize_address(raw_for_dadata)
+                addr = _normalize_address_by_house(raw_for_dadata, stats)
                 city = addr.get('city', '') or pre_city or 'Санкт-Петербург'
                 region_str = addr.get('region', '') or rgn
                 district = addr.get('district', '') or dst
@@ -619,8 +703,9 @@ def import_xlsx_file(file_path: str, source_filename: str = '', period_date: dat
                 apartment = pre_apt
 
             elif raw_address:
-                # Прочие форматы: пробуем DaData, при неудаче — fallback-парсер
-                addr = normalize_address(raw_address)
+                # Прочие форматы: пробуем DaData (с кешированием по дому),
+                # при неудаче — fallback-парсер
+                addr = _normalize_address_by_house(raw_address, stats)
                 if not addr.get('street_name') or len(addr.get('street_name', '')) < 3:
                     parsed = _parse_erc_address(raw_address)
                     if parsed:
@@ -651,7 +736,7 @@ def import_xlsx_file(file_path: str, source_filename: str = '', period_date: dat
                     building_number = addr.get('building_number', '')
                     apartment = row_data.get('apartment', '') or addr.get('apartment', '')
             else:
-                addr = normalize_address(raw_address) if raw_address else {'success': False}
+                addr = _normalize_address_by_house(raw_address, stats) if raw_address else {'success': False}
                 city = addr.get('city', '') or 'Санкт-Петербург'
                 region_str = addr.get('region', '')
                 district = addr.get('district', '')
@@ -688,22 +773,31 @@ def import_xlsx_file(file_path: str, source_filename: str = '', period_date: dat
             if building_number:
                 building_kwargs['building_number'] = building_number
 
-            building = Building.objects.filter(**building_kwargs).first()
-            if not building:
-                building = Building.objects.create(
-                    region=region_obj,
-                    city=city,
-                    district=district,
-                    street_name=street_name,
-                    street_type=street_type,
-                    house_number=house_number,
-                    building_number=building_number,
-                    management_company=row_data.get('source', '') or region_str,
-                )
-                stats['buildings_created'] += 1
-            elif not building.region:
-                building.region = region_obj
-                building.save(update_fields=['region'])
+            building_cache_key = (
+                (city or '').strip().lower(),
+                (street_name or '').strip().lower(),
+                house_number or '',
+                building_number or '',
+            )
+            building = building_cache.get(building_cache_key)
+            if building is None:
+                building = Building.objects.filter(**building_kwargs).first()
+                if not building:
+                    building = Building.objects.create(
+                        region=region_obj,
+                        city=city,
+                        district=district,
+                        street_name=street_name,
+                        street_type=street_type,
+                        house_number=house_number,
+                        building_number=building_number,
+                        management_company=row_data.get('source', '') or region_str,
+                    )
+                    stats['buildings_created'] += 1
+                elif not building.region:
+                    building.region = region_obj
+                    building.save(update_fields=['region'])
+                building_cache[building_cache_key] = building
 
             # ── Подъезд (умолч. 1) ──
             entrance_obj = None
@@ -715,28 +809,35 @@ def import_xlsx_file(file_path: str, source_filename: str = '', period_date: dat
                         ent_num = int(float(ent_str))
                     except (ValueError, TypeError):
                         ent_num = 1
-                entrance_obj, ent_created = BuildingEntrance.objects.get_or_create(
-                    building=building, number=ent_num,
-                    defaults={'apartments_count': 0}
-                )
-                if ent_created:
-                    stats['entrances_created'] += 1
+                entrance_key = (building.id, ent_num)
+                entrance_obj = entrance_cache.get(entrance_key)
+                if entrance_obj is None:
+                    entrance_obj, ent_created = BuildingEntrance.objects.get_or_create(
+                        building=building, number=ent_num,
+                        defaults={'apartments_count': 0}
+                    )
+                    if ent_created:
+                        stats['entrances_created'] += 1
+                    entrance_cache[entrance_key] = entrance_obj
 
             # ── Общежитие: одна квартира + разные л/с ──
-            if apartment:
-                same_apt = Client.objects.filter(
-                    building=building, apartment=apartment
-                ).exclude(personal_account_number=personal_account).exists()
-                if same_apt and not building.is_dormitory:
+            if apartment and building:
+                apt_key = (building.id, apartment)
+                accounts_here = apt_accounts.setdefault(apt_key, set())
+                if accounts_here and not building.is_dormitory and (accounts_here - {personal_account}):
                     building.is_dormitory = True
                     building.save(update_fields=['is_dormitory'])
                     stats['dormitories'] += 1
+                accounts_here.add(personal_account)
 
             # ── УК ──
             source = row_data.get('source', '')[:20]  # поле source ограничено 20 символами
             mc_obj = None
             if source:
-                mc_obj, _ = ManagementCompany.objects.get_or_create(name=source)
+                mc_obj = mc_cache.get(source)
+                if mc_obj is None:
+                    mc_obj, _ = ManagementCompany.objects.get_or_create(name=source)
+                    mc_cache[source] = mc_obj
                 if building and mc_obj and not building.management_company_fk:
                     building.management_company_fk = mc_obj
                     building.save(update_fields=['management_company_fk'])
@@ -769,33 +870,46 @@ def import_xlsx_file(file_path: str, source_filename: str = '', period_date: dat
             apartment_obj = None
             if building and apartment:
                 from .models import Apartment
-                apartment_obj, _ = Apartment.objects.get_or_create(
-                    building=building, number=apartment,
-                    defaults={'entrance': entrance_obj}
-                )
-                if entrance_obj and not apartment_obj.entrance:
-                    apartment_obj.entrance = entrance_obj
-                    apartment_obj.save(update_fields=['entrance'])
+                apartment_key = (building.id, apartment)
+                apartment_obj = apartment_cache.get(apartment_key)
+                if apartment_obj is None:
+                    apartment_obj, _ = Apartment.objects.get_or_create(
+                        building=building, number=apartment,
+                        defaults={'entrance': entrance_obj}
+                    )
+                    if entrance_obj and not apartment_obj.entrance:
+                        apartment_obj.entrance = entrance_obj
+                        apartment_obj.save(update_fields=['entrance'])
+                    apartment_cache[apartment_key] = apartment_obj
 
             # ── Клиент (КЛЮЧ = personal_account) ──
             existing = account_map.get(personal_account)
 
             if existing:
+                changed = []
                 if building and not existing.building:
                     existing.building = building
+                    changed.append('building')
                 if entrance_obj and not existing.entrance:
                     existing.entrance = entrance_obj
+                    changed.append('entrance')
                 if apartment_obj and not existing.apartment_obj:
                     existing.apartment_obj = apartment_obj
+                    changed.append('apartment_obj')
                 if not existing.address or existing.address == 'г. , д. ':
                     existing.address = full_address
+                    changed.append('address')
                 if name and existing.name == 'Не определено':
                     existing.name = name
+                    changed.append('name')
                 if not existing.apartment and apartment:
                     existing.apartment = apartment
+                    changed.append('apartment')
                 if not existing.region:
                     existing.region = region_obj
-                existing.save()
+                    changed.append('region')
+                if changed:
+                    existing.save(update_fields=changed)
                 stats['clients_updated'] += 1
             else:
                 new_client = Client.objects.create(
@@ -851,6 +965,11 @@ def import_xlsx_file(file_path: str, source_filename: str = '', period_date: dat
         # Прогресс каждые 500 строк (чтобы видеть что процесс жив)
         if r % 500 == 0:
             logger.info(f'[IMPORT] row {r}/{ws.max_row}  clients:{stats["clients_created"]}+{stats["clients_updated"]}  bld:{stats["buildings_created"]}  err:{len(stats["errors"])}')
+            if progress_cb:
+                try:
+                    progress_cb(r, ws.max_row, stats)
+                except Exception:
+                    pass
 
     logger.warning(
         f'[XLSX IMPORT] rows={stats["total_rows"]} +{stats["clients_created"]} ~{stats["clients_updated"]} '

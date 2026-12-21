@@ -453,6 +453,21 @@ class OrderSerializer(serializers.ModelSerializer):
     sla_state = serializers.SerializerMethodField()
     sla_left_hours = serializers.SerializerMethodField()
     sla_hours = serializers.SerializerMethodField()
+    # Подъезд и документы
+    building_entrance_id = serializers.PrimaryKeyRelatedField(
+        queryset=BuildingEntrance.objects.all(), source='building_entrance',
+        required=False, allow_null=True
+    )
+    entrance_info = serializers.SerializerMethodField()
+    has_act = serializers.SerializerMethodField()
+    act_media = serializers.SerializerMethodField()
+    # Контроль и перенос
+    control_by_name = serializers.SerializerMethodField()
+    controller_name = serializers.SerializerMethodField()
+    postponed_by_name = serializers.SerializerMethodField()
+    # Источник заявки
+    order_source = serializers.SerializerMethodField()
+    order_source_display = serializers.SerializerMethodField()
 
     class Meta:
         model = Order
@@ -475,6 +490,12 @@ class OrderSerializer(serializers.ModelSerializer):
             'is_problem', 'problem_reason', 'problem_at', 'problem_by', 'problem_by_name',
             'created_by', 'created_by_name', 'sla_due_at', 'sla_state', 'sla_left_hours', 'sla_hours',
             'late_reason',
+            'building_entrance_id', 'entrance_info',
+            'contract_required', 'contract_note', 'act_required', 'has_act', 'act_media',
+            'is_on_control', 'control_reason', 'control_at', 'control_by', 'control_by_name',
+            'controller', 'controller_name',
+            'postpone_reason', 'postponed_at', 'postponed_by', 'postponed_by_name',
+            'order_source', 'order_source_display',
             'created_at', 'updated_at'
         ]
         read_only_fields = [
@@ -484,7 +505,88 @@ class OrderSerializer(serializers.ModelSerializer):
             'latitude', 'longitude',
             'is_problem', 'problem_reason', 'problem_at', 'problem_by', 'problem_by_name',
             'created_by', 'sla_due_at',
+            'is_on_control', 'control_reason', 'control_at', 'control_by',
+            'controller', 'postpone_reason', 'postponed_at', 'postponed_by',
         ]
+
+    def get_entrance_info(self, obj):
+        e = getattr(obj, 'building_entrance', None)
+        if not e:
+            return None
+        b = e.building if e.building_id else None
+        mc = ''
+        if b:
+            mc = getattr(b, 'management_company', '') or ''
+            if not mc and getattr(b, 'management_company_fk_id', None):
+                try:
+                    mc = b.management_company_fk.name
+                except Exception:
+                    mc = ''
+        return {
+            'id': e.id,
+            'number': e.number,
+            'building': e.building_id,
+            'address': str(b) if b else '',
+            'apartment_from': e.apartment_from or None,
+            'apartment_to': e.apartment_to or None,
+            'ip_address': e.ip_address or None,
+            'access_code': e.access_code or None,
+            'programming_code': e.programming_code or None,
+            'contact_name': e.contact_name or '',
+            'contact_phone': e.contact_phone or '',
+            'contact_role': e.contact_role or '',
+            'management_company': mc,
+        }
+
+    def _act_list(self, obj):
+        return [m for m in obj.media.all() if m.file_type == 'act']
+
+    def get_has_act(self, obj):
+        return bool(self._act_list(obj))
+
+    def get_act_media(self, obj):
+        out = []
+        for m in self._act_list(obj):
+            try:
+                url = m.file.url
+            except Exception:
+                url = ''
+            out.append({
+                'id': m.id,
+                'file': url,
+                'uploaded_at': m.uploaded_at.isoformat() if m.uploaded_at else None,
+                'uploaded_by': (m.uploaded_by.get_full_name() or m.uploaded_by.username) if m.uploaded_by else '',
+            })
+        return out
+
+    @staticmethod
+    def _user_display(u):
+        if not u:
+            return ''
+        return u.get_full_name() or u.username
+
+    def get_control_by_name(self, obj):
+        return self._user_display(obj.control_by)
+
+    def get_controller_name(self, obj):
+        return self._user_display(obj.controller)
+
+    def get_postponed_by_name(self, obj):
+        return self._user_display(obj.postponed_by)
+
+    def get_order_source(self, obj):
+        if obj.building_entrance_id:
+            return 'entrance'
+        if obj.management_company_id:
+            return 'uk'
+        return 'apartment'
+
+    def get_order_source_display(self, obj):
+        return {
+            'entrance': 'Подъезд',
+            'uk': 'УК / ТСЖ',
+            'apartment': 'Квартира',
+        }.get(self.get_order_source(obj), '—')
 
     def get_client_info(self, obj):
         if obj.client:
@@ -715,20 +817,36 @@ class OrderCreateSerializer(serializers.ModelSerializer):
     management_company_id = serializers.PrimaryKeyRelatedField(
         queryset=ManagementCompany.objects.all(), source='management_company', required=False, allow_null=True
     )
+    building_entrance_id = serializers.PrimaryKeyRelatedField(
+        queryset=BuildingEntrance.objects.all(), source='building_entrance',
+        required=False, allow_null=True
+    )
 
     class Meta:
         model = Order
         fields = [
             'order_type', 'client_id', 'master_id', 'equipment_id',
-            'building_id', 'region_id', 'management_company_id',
+            'building_id', 'region_id', 'management_company_id', 'building_entrance_id',
             'city', 'street_name', 'house_number', 'building_number', 'apartment', 'entrance', 'address',
             'description', 'priority',
-            'cost', 'payment_type', 'photo_report_required', 'deadline', 'scheduled_at',
+            'cost', 'payment_type', 'is_warranty', 'photo_report_required', 'deadline', 'scheduled_at',
+            'contract_required', 'contract_note', 'act_required',
             'helper_ids'
         ]
 
     def create(self, validated_data):
         helper_ids = validated_data.pop('helper_ids', [])
+        # Заявка по подъезду: клиента нет — подставляем адрес/район дома
+        entrance = validated_data.get('building_entrance')
+        if entrance and entrance.building_id:
+            building = entrance.building
+            if not validated_data.get('building'):
+                validated_data['building'] = building
+            if not validated_data.get('region') and building.region_id:
+                validated_data['region'] = building.region
+            if not validated_data.get('address'):
+                parts = [str(building), f'подъезд №{entrance.number}']
+                validated_data['address'] = ', '.join(p for p in parts if p)
         # Авто-заполняем building из клиента, если не передан
         if not validated_data.get('building'):
             client = validated_data.get('client')
@@ -774,13 +892,18 @@ class OrderUpdateSerializer(OrderStatusUpdateSerializer):
         queryset=ManagementCompany.objects.all(), source='management_company',
         required=False, allow_null=True
     )
+    building_entrance_id = serializers.PrimaryKeyRelatedField(
+        queryset=BuildingEntrance.objects.all(), source='building_entrance',
+        required=False, allow_null=True
+    )
 
     class Meta(OrderStatusUpdateSerializer.Meta):
         fields = OrderStatusUpdateSerializer.Meta.fields + [
             'order_type', 'client_id', 'region_id', 'equipment_id', 'building_id',
-            'management_company_id', 'city', 'street_name', 'house_number',
+            'management_company_id', 'building_entrance_id', 'city', 'street_name', 'house_number',
             'building_number', 'apartment', 'entrance', 'address', 'description',
             'priority', 'photo_report_required', 'deadline', 'scheduled_at',
+            'is_warranty', 'contract_required', 'contract_note', 'act_required',
         ]
 
     def update(self, instance, validated_data):

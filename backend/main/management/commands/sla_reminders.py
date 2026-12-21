@@ -10,7 +10,7 @@
 
 from django.core.management.base import BaseCommand
 
-from main.sla_notifications import send_escalations, send_sla_reminders
+from main.sla_notifications import send_control_reminders, send_escalations, send_sla_reminders
 
 
 class Command(BaseCommand):
@@ -29,4 +29,8 @@ class Command(BaseCommand):
         esc = send_escalations()
         self.stdout.write(
             f"Эскалаций: {esc['escalated']} (получателей: {esc['recipients']})"
+        )
+        ctrl = send_control_reminders()
+        self.stdout.write(
+            f"Напоминаний по контролю: {ctrl['sent']} (получателей: {ctrl['recipients']})"
         )

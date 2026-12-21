@@ -233,6 +233,7 @@ ORDER_ACTION_RULES = [
     (re.compile(r'^/api/orders/\d+/(cancel|rework)/?$'), 'orders_edit'),
     (re.compile(r'^/api/orders/\d+/(helpers|mark_problem|resolve_problem|notify_master)/?$'), 'orders_edit'),
     (re.compile(r'^/api/orders/\d+/(start|pause|resume|accept|complete)/?$'), 'orders_edit'),
+    (re.compile(r'^/api/orders/\d+/(set_control|remove_control|postpone)/?$'), 'orders_edit'),
     (re.compile(r'^/api/orders/\d+/(same_address|comments|add_material|return_item)/?$'), None),
 ]
 
@@ -240,8 +241,16 @@ ORDER_ACTION_RULES = [
 CLIENT_ACTION_RULES = [
     (re.compile(r'^/api/clients/check_duplicates/?$'), 'clients_view'),
     (re.compile(r'^/api/clients/duplicates/?$'), 'clients_view'),
+    (re.compile(r'^/api/clients/settlements/?$'), 'clients_view'),
     (re.compile(r'^/api/clients/\d+/comment/?$'), 'clients_edit'),
     (re.compile(r'^/api/clients/\d+/comment_history/?$'), 'clients_view'),
+]
+
+# Под-действия домов: просмотр дублей — зрителям, объединение — управляющим
+BUILDING_ACTION_RULES = [
+    (re.compile(r'^/api/buildings/(duplicate_groups|\d+/similar)/?$'), 'buildings_view'),
+    (re.compile(r'^/api/buildings/(ignore_duplicates|reset_duplicate_ignores)/?$'), 'buildings_manage'),
+    (re.compile(r'^/api/buildings/\d+/(merge|dedupe_clients|generate_apartments)/?$'), 'buildings_manage'),
 ]
 
 # Диагностика прав: свои права может смотреть любой, чужие — только
@@ -382,6 +391,11 @@ def required_permission(method: str, path: str):
 
     # Под-действия клиентов: комментарий, история, проверка дублей
     for pattern, perm in CLIENT_ACTION_RULES:
+        if pattern.match(path):
+            return perm
+
+    # Под-действия домов: дубли, слияние
+    for pattern, perm in BUILDING_ACTION_RULES:
         if pattern.match(path):
             return perm
 

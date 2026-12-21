@@ -289,6 +289,21 @@ const ClientsDetailPage: React.FC = () => {
         {client.notes && <><Divider /><Text type="secondary">{client.notes}</Text></>}
       </Card>
 
+      {client.building_notes && (
+        <Card title="🏠 Комментарий к дому" size="small" style={{ marginTop: 16 }}>
+          <pre style={{ whiteSpace: 'pre-wrap', margin: 0, fontFamily: 'inherit', fontSize: 13 }}>
+            {client.building_notes}
+          </pre>
+          {(client.building_equipment || client.entrance_programming_code || client.entrance_access_code) && (
+            <div style={{ marginTop: 10, fontSize: 12, lineHeight: 1.7 }}>
+              {client.building_equipment && <div><Text type="secondary">Оборудование: </Text>{client.building_equipment}</div>}
+              {client.entrance_programming_code && <div><Text type="secondary">Код: </Text>{client.entrance_programming_code}</div>}
+              {client.entrance_access_code && <div><Text type="secondary">Код входа: </Text>{client.entrance_access_code}</div>}
+            </div>
+          )}
+        </Card>
+      )}
+
       {/* Комментарий по клиенту — ведут диспетчеры и сотрудники с правом clients_edit */}
       <Card
         style={{ marginTop: 16 }}

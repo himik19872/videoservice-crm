@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Typography, Card, Descriptions, Tag, Space, Button, Divider, Table, message, Spin, List } from 'antd';
-import { ArrowLeftOutlined, HomeOutlined, UserOutlined, EditOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, HomeOutlined, UserOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import api from '../services/api';
 import dayjs from 'dayjs';
@@ -52,6 +52,13 @@ const EntranceDetailPage: React.FC = () => {
         <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/entrances')}>Назад</Button>
         <Title level={3} style={{ margin: 0 }}>🚪 {bld}, подъезд №{entrance.number}</Title>
         <Link to={`/buildings/${entrance.building}`}><Button icon={<HomeOutlined />}>Карточка дома</Button></Link>
+        <Button
+          type="primary"
+          icon={<PlusOutlined />}
+          onClick={() => navigate(`/orders/create?entrance_id=${entrance.id}`)}
+        >
+          Создать заявку
+        </Button>
       </Space>
 
       <Card>
@@ -64,6 +71,12 @@ const EntranceDetailPage: React.FC = () => {
           <Descriptions.Item label="IP-адрес">{entrance.ip_address || '—'}</Descriptions.Item>
           <Descriptions.Item label="Код доступа">{entrance.access_code ? <Tag color="green">{entrance.access_code}</Tag> : '—'}</Descriptions.Item>
           <Descriptions.Item label="Код программирования">{entrance.programming_code ? <Tag color="orange">{entrance.programming_code}</Tag> : '—'}</Descriptions.Item>
+          <Descriptions.Item label="Старший/контакт">
+            {entrance.contact_name || entrance.contact_phone
+              ? <span>{entrance.contact_name || '—'}{entrance.contact_phone ? `, ${entrance.contact_phone}` : ''}</span>
+              : '—'}
+          </Descriptions.Item>
+          {entrance.contact_role && <Descriptions.Item label="Роль контакта">{entrance.contact_role}</Descriptions.Item>}
           {entrance.notes && <Descriptions.Item label="Примечания" span={3}>{entrance.notes}</Descriptions.Item>}
         </Descriptions>
       </Card>

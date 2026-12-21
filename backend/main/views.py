@@ -34,6 +34,7 @@ from .models import CallLog
 from .models import AsteriskSipPeer, AsteriskTrunk, AsteriskRoute, AsteriskIvr, AsteriskIvrOption
 from .models import AsteriskVoicemail, AsteriskCallRecording
 from .models import BuildingEntrance, ManagementCompany, Tariff, PaymentRecord, BewardDevice, BuildingSystem, Apartment
+from .models import BuildingDuplicateIgnore
 from .models import MCContact, MCPayment, MCComment
 from .models import ReturnRequest, ReturnOrder, ReturnOrderItem
 from .models import AppVersion  # noqa
@@ -723,6 +724,11 @@ class ClientViewSet(viewsets.ModelViewSet):
         if apartment:
             queryset = queryset.filter(apartment=apartment)
 
+        # Фильтр по населённому пункту (город дома)
+        city = self.request.query_params.get('city', '').strip()
+        if city:
+            queryset = queryset.filter(building__city__icontains=city)
+
         # Ограничение по району — только для исполнителей (мастер/монтажник).
         # Остальным сотрудникам клиенты видны в рамках выданного права clients_view.
         from .permissions import region_scope
@@ -731,6 +737,26 @@ class ClientViewSet(viewsets.ModelViewSet):
             return queryset.filter(region=region)
 
         return queryset
+
+    @action(detail=False, methods=['get'])
+    def settlements(self, request):
+        """Населённые пункты (города домов) с количеством клиентов."""
+        from django.db.models import Count
+        rows = (
+            Client.objects.exclude(building__isnull=True)
+            .values('building__city')
+            .annotate(cnt=Count('id'))
+            .order_by('-cnt')
+        )
+        out = []
+        seen = set()
+        for r in rows:
+            city = (r['building__city'] or '').strip()
+            if not city or city in seen:
+                continue
+            seen.add(city)
+            out.append({'value': city, 'label': city, 'count': r['cnt']})
+        return Response(out)
 
     @action(detail=False, methods=['get'])
     def autocomplete(self, request):
@@ -1316,22 +1342,151 @@ class OrderViewSet(viewsets.ModelViewSet):
         if is_executor(user):
             try:
                 master = user.master_profile
-                return queryset.filter(Q(master=master) | Q(helpers=user)).distinct()
+                queryset = queryset.filter(Q(master=master) | Q(helpers=user)).distinct()
             except Master.DoesNotExist:
                 return Order.objects.none()
-
         # Право «видеть все заявки» — базовое у роли или выданное персонально
-        if 'orders_view_all' in effective_permissions(user):
-            return queryset
-
+        elif 'orders_view_all' in effective_permissions(user):
+            pass
         # Инженер без права «все заявки» — заявки где нужна помощь, он мастер или помощник
-        if role == 'engineer':
-            return queryset.filter(
+        elif role == 'engineer':
+            queryset = queryset.filter(
                 Q(status='need_help') | Q(master__user=user) | Q(helpers=user)
             )
+        else:
+            # Помощники в любых ролях видят свои заявки
+            queryset = queryset.filter(Q(helpers=user) | Q(master__user=user)).distinct()
 
-        # Помощники в любых ролях видят свои заявки
-        return queryset.filter(Q(helpers=user) | Q(master__user=user)).distinct()
+        return self._apply_tab_filter(queryset)
+
+    def _apply_tab_filter(self, queryset):
+        """Вкладки списка заявок: active | closed | problem | control."""
+        tab = (self.request.query_params.get('tab') or '').strip()
+        if tab == 'closed':
+            return queryset.filter(status__in=['confirmed', 'cancelled'])
+        if tab == 'problem':
+            return queryset.filter(is_problem=True)
+        if tab == 'control':
+            return queryset.filter(is_on_control=True)
+        if tab == 'active':
+            return queryset.exclude(status__in=['confirmed', 'cancelled']) \
+                           .exclude(is_problem=True).exclude(is_on_control=True)
+        return queryset
+
+    @action(detail=False, methods=['get'], url_path='tab_counts')
+    def tab_counts(self, request):
+        """Счётчики вкладок списка заявок."""
+        base = self.get_queryset()
+        date_from = (request.query_params.get('date_from') or '').strip()
+        date_to = (request.query_params.get('date_to') or '').strip()
+        if date_from:
+            base = base.filter(created_at__date__gte=date_from)
+        if date_to:
+            base = base.filter(created_at__date__lte=date_to)
+        return Response({
+            'active': base.exclude(status__in=['confirmed', 'cancelled'])
+                            .exclude(is_problem=True).exclude(is_on_control=True).count(),
+            'closed': base.filter(status__in=['confirmed', 'cancelled']).count(),
+            'problem': base.filter(is_problem=True).count(),
+            'control': base.filter(is_on_control=True).count(),
+        })
+
+    @action(detail=True, methods=['post'], url_path='set_control')
+    def set_control(self, request, pk=None):
+        """Поставить заявку на контроль (ждём документы/оплату/решение)."""
+        order = self.get_object()
+        reason = (request.data.get('reason') or '').strip()
+        if not reason:
+            return Response({'error': 'Укажите, что контролируем'}, status=400)
+
+        controller = None
+        controller_id = request.data.get('controller_id')
+        if controller_id:
+            try:
+                controller = User.objects.filter(id=int(controller_id)).first()
+            except (TypeError, ValueError):
+                controller = None
+        if not controller:
+            controller = request.user
+
+        order.is_on_control = True
+        order.control_reason = reason
+        order.control_at = timezone.now()
+        order.control_by = request.user
+        order.controller = controller
+        order.control_reminder_sent_at = None
+        order.save(update_fields=[
+            'is_on_control', 'control_reason', 'control_at', 'control_by',
+            'controller', 'control_reminder_sent_at',
+        ])
+        OrderHistory.objects.create(
+            order=order, changed_by=request.user,
+            old_status=order.status, new_status=order.status,
+            notes=f'🟡 Поставлена на контроль: {reason} '
+                  f'(контролирует: {controller.get_full_name() or controller.username})',
+        )
+        return Response(OrderSerializer(order).data)
+
+    @action(detail=True, methods=['post'], url_path='remove_control')
+    def remove_control(self, request, pk=None):
+        """Снять заявку с контроля."""
+        order = self.get_object()
+        if not order.is_on_control:
+            return Response({'error': 'Заявка не на контроле'}, status=400)
+        order.is_on_control = False
+        order.control_reason = ''
+        order.control_at = None
+        order.control_by = None
+        order.controller = None
+        order.control_reminder_sent_at = None
+        order.save(update_fields=[
+            'is_on_control', 'control_reason', 'control_at', 'control_by',
+            'controller', 'control_reminder_sent_at',
+        ])
+        OrderHistory.objects.create(
+            order=order, changed_by=request.user,
+            old_status=order.status, new_status=order.status,
+            notes='Снята с контроля',
+        )
+        return Response(OrderSerializer(order).data)
+
+    @action(detail=True, methods=['post'], url_path='postpone')
+    def postpone(self, request, pk=None):
+        """Перенести заявку на другую дату с указанием причины."""
+        order = self.get_object()
+        reason = (request.data.get('reason') or '').strip()
+        scheduled_raw = request.data.get('scheduled_at')
+        if not scheduled_raw:
+            return Response({'error': 'Укажите новую дату'}, status=400)
+        if not reason:
+            return Response({'error': 'Укажите причину переноса'}, status=400)
+
+        from django.utils.dateparse import parse_datetime
+        from datetime import datetime
+        scheduled = parse_datetime(str(scheduled_raw))
+        if scheduled is None:
+            try:
+                scheduled = datetime.fromisoformat(str(scheduled_raw).replace('Z', '+00:00'))
+            except ValueError:
+                scheduled = None
+        if scheduled is None:
+            return Response({'error': 'Некорректная дата'}, status=400)
+        if timezone.is_naive(scheduled):
+            scheduled = timezone.make_aware(scheduled)
+
+        old_scheduled = order.scheduled_at
+        order.scheduled_at = scheduled
+        order.postpone_reason = reason
+        order.postponed_at = timezone.now()
+        order.postponed_by = request.user
+        order.save(update_fields=['scheduled_at', 'postpone_reason', 'postponed_at', 'postponed_by'])
+        OrderHistory.objects.create(
+            order=order, changed_by=request.user,
+            old_status=order.status, new_status=order.status,
+            notes=f'📅 Заявка перенесена на {timezone.localtime(scheduled).strftime("%d.%m.%Y %H:%M")}. '
+                  f'Причина: {reason}',
+        )
+        return Response(OrderSerializer(order).data)
 
     def create(self, request, *args, **kwargs):
         serializer = OrderCreateSerializer(data=request.data)
@@ -3348,6 +3503,420 @@ class BuildingViewSet(viewsets.ModelViewSet):
                 }
             })
         return Response({'success': False, 'error': 'Не удалось нормализовать адрес через Dadata'}, status=400)
+
+
+    # ── Дубли домов: поиск, «не дубли», объединение ──────────────────────
+
+    @staticmethod
+    def _b_norm(value):
+        import re as _re
+        return _re.sub(r'[^0-9a-zа-я]+', '', str(value or '').lower().replace('ё', 'е'))
+
+    @staticmethod
+    def _b_city(value):
+        import re as _re
+        v = _re.sub(r'[^0-9a-zа-я]+', ' ', str(value or '').lower().replace('ё', 'е')).strip()
+        v = _re.sub(r'\b(г|город|спб|санкт|петербург)\b', ' ', v)
+        return _re.sub(r'\s+', ' ', v).strip()
+
+    def _building_stats(self, buildings):
+        """Счётчики связей для списка домов одним запросом на связь."""
+        ids = [b.id for b in buildings]
+        from django.db.models import Count
+
+        def counts(model, fk='building'):
+            return dict(
+                model.objects.filter(**{f'{fk}__in': ids})
+                .values_list(fk)
+                .annotate(c=Count('id'))
+            )
+
+        return {
+            'clients': counts(Client),
+            'orders': counts(Order),
+            'apartments': counts(Apartment),
+            'entrances': counts(BuildingEntrance),
+            'systems': counts(BuildingSystem),
+            'devices': counts(BewardDevice),
+        }
+
+    @action(detail=False, methods=['get'], url_path='duplicate_groups')
+    def duplicate_groups(self, request):
+        """Группы домов-дублей (одинаковый адрес с разным написанием)."""
+        from .address_base_importer import street_key, street_similarity
+
+        search = (request.query_params.get('search') or '').strip().lower()
+        min_clients = int(request.query_params.get('min_clients') or 0)
+        confidence_filter = (request.query_params.get('confidence') or '').strip()
+
+        buildings = list(Building.objects.all())
+        stats = self._building_stats(buildings)
+        by_id = {b.id: b for b in buildings}
+
+        # Отмеченные «не дубли» пары
+        ignored_pairs = set()
+        for ig in BuildingDuplicateIgnore.objects.all():
+            ignored_pairs.add(frozenset((ig.building_a_id, ig.building_b_id)))
+
+        # Группируем по городу + номеру дома (без корпуса) + похожей улице
+        buckets = {}
+        for b in buildings:
+            city = self._b_city(b.city)
+            house = self._b_norm(b.house_number)
+            if not house:
+                continue
+            buckets.setdefault((city, house), []).append(b)
+
+        groups = []
+        for (city, house), items in buckets.items():
+            if len(items) < 2:
+                continue
+
+            # Кластеры по похожести улиц
+            clusters = []
+            for b in items:
+                key = street_key(b.street_name)
+                placed = False
+                for cl in clusters:
+                    if street_similarity(street_key(cl[0].street_name), key) >= 3:
+                        cl.append(b)
+                        placed = True
+                        break
+                if not placed:
+                    clusters.append([b])
+
+            for cl in clusters:
+                if len(cl) < 2:
+                    continue
+                # Если какую-то пару отметили «не дубли» — группу не показываем
+                skip = False
+                for i in range(len(cl)):
+                    for j in range(i + 1, len(cl)):
+                        if frozenset((cl[i].id, cl[j].id)) in ignored_pairs:
+                            skip = True
+                            break
+                    if skip:
+                        break
+                if skip:
+                    continue
+
+                streets_exact = len({street_key(b.street_name) for b in cl}) == 1
+                variants = {(self._b_norm(b.building_number), self._b_norm(b.liter) if hasattr(b, 'liter') else '') for b in cl}
+                same_korp = len(variants) == 1
+
+                if streets_exact and same_korp:
+                    confidence = 'high'
+                    reason = 'Полное совпадение адреса: город, улица, дом и корпус/литера'
+                elif streets_exact:
+                    confidence = 'medium'
+                    reason = 'Совпадают улица и номер дома, отличаются корпус/литера'
+                elif same_korp:
+                    confidence = 'medium'
+                    reason = 'Похожее написание улицы, совпадает дом и корпус'
+                else:
+                    confidence = 'low'
+                    reason = 'Похожее написание улицы и дома — проверьте вручную'
+
+                items_out = []
+                for b in cl:
+                    items_out.append({
+                        'id': b.id,
+                        'full_address': str(b),
+                        'street_name': b.street_name,
+                        'house_number': b.house_number,
+                        'city': b.city,
+                        'district': b.district,
+                        'management_company': b.management_company or '',
+                        'apartments_count': b.apartments_count,
+                        'entrances_count': b.entrances_count,
+                        'clients_count': stats['clients'].get(b.id, 0),
+                        'orders_count': stats['orders'].get(b.id, 0),
+                        'systems_count': stats['systems'].get(b.id, 0),
+                        'devices_count': stats['devices'].get(b.id, 0),
+                        'notes': b.notes,
+                        'equipment_list': b.equipment_list,
+                        'created_at': b.created_at.isoformat() if b.created_at else None,
+                    })
+
+                total_clients = sum(x['clients_count'] for x in items_out)
+                total_orders = sum(x['orders_count'] for x in items_out)
+                # Рекомендуем оставить дом с большим числом жителей/заявок
+                recommended = sorted(items_out, key=lambda x: (-x['clients_count'], -x['orders_count'], x['id']))[0]
+
+                if min_clients and total_clients < min_clients:
+                    continue
+                if confidence_filter and confidence != confidence_filter:
+                    continue
+                if search:
+                    hay = ' '.join(x['full_address'].lower() for x in items_out)
+                    if search not in hay:
+                        continue
+
+                groups.append({
+                    'key': f'{city}|{street_key(cl[0].street_name)}|{house}',
+                    'confidence': confidence,
+                    'reason': reason,
+                    'recommended_id': recommended['id'],
+                    'total_clients': total_clients,
+                    'total_orders': total_orders,
+                    'buildings': items_out,
+                })
+
+        groups.sort(key=lambda g: (-g['total_clients'], -g['total_orders'], g['key']))
+        return Response({'count': len(groups), 'groups': groups})
+
+    @action(detail=False, methods=['post'], url_path='ignore_duplicates')
+    def ignore_duplicates(self, request):
+        """Отметить группу домов как «не дубли» (больше не предлагать)."""
+        ids = request.data.get('ids') or []
+        try:
+            ids = [int(x) for x in ids]
+        except (TypeError, ValueError):
+            return Response({'error': 'Некорректный список домов'}, status=400)
+        ids = sorted(set(ids))
+        if len(ids) < 2:
+            return Response({'error': 'Нужно минимум два дома'}, status=400)
+
+        created = 0
+        for i in range(len(ids)):
+            for j in range(i + 1, len(ids)):
+                a, b = sorted((ids[i], ids[j]))
+                _, was_created = BuildingDuplicateIgnore.objects.get_or_create(
+                    building_a_id=a, building_b_id=b,
+                    defaults={'created_by': request.user if request.user.is_authenticated else None},
+                )
+                if was_created:
+                    created += 1
+        return Response({'ok': True, 'created': created})
+
+    @action(detail=False, methods=['post'], url_path='reset_duplicate_ignores')
+    def reset_duplicate_ignores(self, request):
+        """Сбросить все отметки «не дубли»."""
+        deleted, _ = BuildingDuplicateIgnore.objects.all().delete()
+        return Response({'ok': True, 'deleted': deleted})
+
+    @action(detail=True, methods=['get'], url_path='similar')
+    def similar(self, request, pk=None):
+        """Похожие дома для ручного объединения (из карточки дома)."""
+        from .address_base_importer import street_key, street_similarity
+
+        building = self.get_object()
+        my_street = street_key(building.street_name)
+        my_house = self._b_norm(building.house_number)
+        my_city = self._b_city(building.city)
+
+        candidates = []
+        for b in Building.objects.exclude(id=building.id):
+            if my_city and self._b_city(b.city) != my_city:
+                continue
+            sim = street_similarity(my_street, street_key(b.street_name))
+            if sim < 3:
+                continue
+            if self._b_norm(b.house_number) != my_house:
+                continue
+            score = sim * 2
+            if self._b_norm(b.building_number) == self._b_norm(building.building_number):
+                score += 3
+            if self._b_norm(getattr(b, 'liter', '')) == self._b_norm(getattr(building, 'liter', '')):
+                score += 1
+            candidates.append((score, b))
+
+        candidates.sort(key=lambda x: (-x[0], x[1].id))
+        top = [b for _, b in candidates[:50]]
+        stats = self._building_stats(top + [building])
+
+        out = []
+        for score, b in candidates[:50]:
+            out.append({
+                'id': b.id,
+                'full_address': str(b),
+                'clients_count': stats['clients'].get(b.id, 0),
+                'apartments_count': b.apartments_count,
+                'orders_count': stats['orders'].get(b.id, 0),
+                'score': score,
+            })
+        return Response(out)
+
+    @action(detail=True, methods=['post'], url_path='merge')
+    def merge(self, request, pk=None):
+        """Объединить дома-дубли: перенести всё на этот дом и удалить дубли."""
+        from django.db import transaction
+        from .client_merge import dedupe_clients
+
+        keeper = self.get_object()
+        source_ids = request.data.get('source_ids') or []
+        try:
+            source_ids = [int(x) for x in source_ids if int(x) != keeper.id]
+        except (TypeError, ValueError):
+            return Response({'error': 'Некорректный список домов'}, status=400)
+        if not source_ids:
+            return Response({'error': 'Не указаны дома для объединения'}, status=400)
+
+        sources = list(Building.objects.filter(id__in=source_ids))
+        if not sources:
+            return Response({'error': 'Дома не найдены'}, status=404)
+
+        merged = []
+        clients_moved = orders_moved = apartments_moved = entrances_moved = 0
+
+        with transaction.atomic():
+            for src in sources:
+                # Жители
+                src_clients = Client.objects.filter(building=src)
+                clients_moved += src_clients.update(building=keeper)
+
+                # Заявки
+                orders_moved += Order.objects.filter(building=src).update(building=keeper)
+
+                # Подъезды (уникальны по дому + номер)
+                entrance_map = {}
+                for e in BuildingEntrance.objects.filter(building=src):
+                    target, _ = BuildingEntrance.objects.get_or_create(
+                        building=keeper, number=e.number,
+                        defaults={
+                            'apartment_from': e.apartment_from,
+                            'apartment_to': e.apartment_to,
+                            'apartments_count': e.apartments_count,
+                            'ip_address': e.ip_address,
+                            'access_code': e.access_code,
+                            'programming_code': e.programming_code,
+                            'contact_name': e.contact_name,
+                            'contact_phone': e.contact_phone,
+                            'contact_role': e.contact_role,
+                            'notes': e.notes,
+                        },
+                    )
+                    entrance_map[e.id] = target.id
+                    entrances_moved += 1
+
+                # Квартиры (уникальны по дому + номер)
+                for apt in Apartment.objects.filter(building=src):
+                    new_entrance_id = entrance_map.get(apt.entrance_id) if apt.entrance_id else None
+                    target, created = Apartment.objects.get_or_create(
+                        building=keeper, number=apt.number,
+                        defaults={'entrance_id': new_entrance_id},
+                    )
+                    if not created and new_entrance_id and not target.entrance_id:
+                        target.entrance_id = new_entrance_id
+                        target.save(update_fields=['entrance'])
+                    apartments_moved += 1
+
+                # Ссылки на подъезды и квартиры
+                for old_id, new_id in entrance_map.items():
+                    Client.objects.filter(entrance_id=old_id).update(entrance=new_id)
+                    Order.objects.filter(building_entrance_id=old_id).update(building_entrance=new_id)
+
+                # Устройства и системы
+                BewardDevice.objects.filter(building=src).update(building=keeper)
+                for sys in BuildingSystem.objects.filter(building=src):
+                    existing = BuildingSystem.objects.filter(building=keeper, system_type=sys.system_type).first()
+                    if existing:
+                        if not existing.tariff_id and sys.tariff_id:
+                            existing.tariff_id = sys.tariff_id
+                            existing.save(update_fields=['tariff'])
+                        sys.delete()
+                    else:
+                        sys.building = keeper
+                        sys.save(update_fields=['building'])
+
+                merged.append({'id': src.id, 'address': str(src)})
+                src.delete()
+
+            # Дубли жителей на оставшемся доме
+            try:
+                report = dedupe_clients(building=keeper, dry_run=False)
+                clients_merged = report.get('clients_merged', 0)
+            except Exception:
+                clients_merged = 0
+
+        return Response({
+            'ok': True,
+            'keeper_id': keeper.id,
+            'merged': merged,
+            'clients_moved': clients_moved,
+            'orders_moved': orders_moved,
+            'apartments_moved': apartments_moved,
+            'entrances_moved': entrances_moved,
+            'clients_merged': clients_merged,
+        })
+
+    @action(detail=True, methods=['post'], url_path='dedupe_clients')
+    def dedupe_clients_action(self, request, pk=None):
+        """Показать (dry_run) или объединить дубли жителей в доме."""
+        from .client_merge import dedupe_clients
+
+        building = self.get_object()
+        dry_run = str(request.data.get('dry_run', 'true')).lower() in ('1', 'true', 'yes')
+        report = dedupe_clients(building=building, dry_run=dry_run)
+        report['building_id'] = building.id
+        return Response(report)
+
+    @action(detail=True, methods=['post'], url_path='generate_apartments')
+    def generate_apartments(self, request, pk=None):
+        """Создать квартиры (и карточки жителей) по диапазонам подъездов."""
+        building = self.get_object()
+        create_clients = str(request.data.get('create_clients', 'true')).lower() in ('1', 'true', 'yes')
+        entrance_id = request.data.get('entrance_id')
+        ap_from = request.data.get('apartment_from')
+        ap_to = request.data.get('apartment_to')
+
+        entrances = list(BuildingEntrance.objects.filter(building=building).order_by('number'))
+        if entrance_id:
+            entrances = [e for e in entrances if str(e.id) == str(entrance_id)]
+
+        apartments_created = apartments_existed = clients_created = 0
+        entrances_without_ranges = []
+
+        def process_range(entrance, start, end):
+            nonlocal apartments_created, apartments_existed, clients_created
+            for num in range(int(start), int(end) + 1):
+                number = str(num)
+                apt, created = Apartment.objects.get_or_create(
+                    building=building, number=number,
+                    defaults={'entrance': entrance},
+                )
+                if created:
+                    apartments_created += 1
+                else:
+                    apartments_existed += 1
+                    if entrance and not apt.entrance_id:
+                        apt.entrance = entrance
+                        apt.save(update_fields=['entrance'])
+                if create_clients:
+                    exists = Client.objects.filter(building=building, apartment=number).exists()
+                    if not exists:
+                        address = str(building)
+                        if number:
+                            address += f', кв. {number}'
+                        Client.objects.create(
+                            name=f'Квартира {number}',
+                            building=building,
+                            apartment=number,
+                            entrance=entrance,
+                            region=building.region,
+                            district=building.district,
+                            management_company=building.management_company_fk,
+                            address=address,
+                            source='manual',
+                        )
+                        clients_created += 1
+
+        if ap_from and ap_to:
+            process_range(entrances[0] if entrances else None, ap_from, ap_to)
+        else:
+            for e in entrances:
+                if not e.apartment_from or not e.apartment_to:
+                    entrances_without_ranges.append(e.number)
+                    continue
+                process_range(e, e.apartment_from, e.apartment_to)
+
+        return Response({
+            'ok': True,
+            'apartments_created': apartments_created,
+            'apartments_existed': apartments_existed,
+            'clients_created': clients_created,
+            'entrances_without_ranges': entrances_without_ranges,
+        })
 
 
 class TraccarSettingsViewSet(viewsets.ModelViewSet):
@@ -8463,42 +9032,76 @@ def import_xlsx_direct_view(request):
     """
     Прямой импорт XLSX-файлов ЕРЦ с нормализацией адресов через Dadata.
     Поддерживает: Коммунар, СПб, Агалатово, ЛО, Красное Село, Стр.6-3, ТСЖ Битрикс.
-    
-    Принимает multipart: file (.xlsx)
+
+    Принимает multipart: file (.xlsx), опционально background=1 (фоновая задача)
     """
     try:
         if 'file' not in request.FILES:
             return Response({'success': False, 'error': 'Файл не прикреплён'}, status=400)
-        
+
         uploaded = request.FILES['file']
         if not uploaded.name.lower().endswith('.xlsx'):
             return Response({'success': False, 'error': 'Только .xlsx'}, status=400)
-        
+
         import tempfile, os
         from .xlsx_importer import import_xlsx_file
-        
+
         # Сохраняем во временный файл
         with tempfile.NamedTemporaryFile(suffix='.xlsx', delete=False) as tmp:
             for chunk in uploaded.chunks():
                 tmp.write(chunk)
             tmp_path = tmp.name
-        
+
+        period_str = request.data.get('period', '')
+        from datetime import datetime
+        period_date = None
+        if period_str:
+            period_date = datetime.strptime(period_str, '%Y-%m-%d').date()
+
+        source_filename = uploaded.name
+        background = str(request.data.get('background', '')).lower() in ('1', 'true', 'yes')
+
+        if background:
+            # Тяжёлый импорт (ЕРЦ СПб ~10 мин) — в фоне, фронт опрашивает /import/jobs/<id>/
+            from . import import_jobs
+            holder = {}
+
+            def _run():
+                jid = holder.get('job_id')
+
+                def _progress(processed, total, stats):
+                    if not jid:
+                        return
+                    pct = int(processed * 100 / total) if total else 0
+                    import_jobs.update_job(
+                        jid, progress=pct,
+                        message=f'Обработано {processed} из {total} строк',
+                        partial={'clients_created': stats.get('clients_created', 0),
+                                 'clients_updated': stats.get('clients_updated', 0)},
+                    )
+                return import_xlsx_file(tmp_path, source_filename=source_filename,
+                                        period_date=period_date, progress_cb=_progress)
+
+            def _cleanup():
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+
+            job_id = import_jobs.start_job(_run, title=f'Импорт {source_filename}', cleanup=_cleanup)
+            holder['job_id'] = job_id
+            return Response({'background': True, 'job_id': job_id})
+
         try:
-            period_str = request.data.get('period', '')
-            from datetime import datetime
-            period_date = None
-            if period_str:
-                period_date = datetime.strptime(period_str, '%Y-%m-%d').date()
-            
-            stats = import_xlsx_file(tmp_path, source_filename=uploaded.name, period_date=period_date)
+            stats = import_xlsx_file(tmp_path, source_filename=source_filename, period_date=period_date)
         finally:
             os.unlink(tmp_path)
-        
+
         return Response({
             'success': True,
             **stats,
         })
-    
+
     except Exception as e:
         import traceback
         return Response({
@@ -8506,6 +9109,17 @@ def import_xlsx_direct_view(request):
             'error': str(e),
             'traceback': traceback.format_exc(),
         }, status=500)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def import_job_status_view(request, job_id):
+    """Статус фоновой задачи импорта: /api/import/jobs/<job_id>/"""
+    from . import import_jobs
+    job = import_jobs.get_job(job_id)
+    if not job:
+        return Response({'error': 'Задача не найдена'}, status=404)
+    return Response(import_jobs.serialize_job(job))
 
 
 @api_view(['POST'])

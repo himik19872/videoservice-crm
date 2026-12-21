@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Form, Input, Button, Select, Typography, Card, message, Spin, Divider, Row, Col } from 'antd';
+import { Form, Input, Button, Select, Typography, Card, message, Spin, Divider, Row, Col, Alert, Checkbox } from 'antd';
 import { useNavigate, useParams } from 'react-router-dom';
 import api from '../../services/api';
 import type { OrderFormValues, Master } from '../../types';
@@ -16,6 +16,8 @@ const OrdersEditPage: React.FC = () => {
   const [masters, setMasters] = useState<Master[]>([]);
   const [clientSearching, setClientSearching] = useState(false);
   const [orderNumber, setOrderNumber] = useState('');
+  const [hasClient, setHasClient] = useState(false);
+  const [managementCompany, setManagementCompany] = useState('');
   const [form] = Form.useForm();
 
   useEffect(() => {
@@ -36,8 +38,11 @@ const OrdersEditPage: React.FC = () => {
       const response = await api.get(`/orders/${id}/`);
       const orderData = response.data;
       setOrderNumber(orderData.number || '');
+      const clientId = orderData.client_id || orderData.client?.id;
+      setHasClient(!!clientId);
+      setManagementCompany(orderData.management_company_name || '');
       form.setFieldsValue({
-        client_id: orderData.client_id || orderData.client?.id,
+        client_id: clientId,
         region_id: orderData.region_id || orderData.region?.id,
         order_type: orderData.order_type,
         city: orderData.city, street_name: orderData.street_name,
@@ -45,6 +50,9 @@ const OrdersEditPage: React.FC = () => {
         apartment: orderData.apartment, entrance: orderData.entrance,
         address: orderData.address, description: orderData.description,
         priority: orderData.priority, photo_report_required: orderData.photo_report_required,
+        contract_required: orderData.contract_required,
+        contract_note: orderData.contract_note,
+        act_required: orderData.act_required,
         equipment_id: orderData.equipment?.id || orderData.equipment_id || undefined,
         master_id: orderData.master?.id || orderData.master_id || undefined,
       });
@@ -87,8 +95,23 @@ const OrdersEditPage: React.FC = () => {
       await api.patch(`/orders/${id}/`, values);
       message.success('Заявка обновлена');
       navigate(`/orders/${id}`);
-    } catch (error) {
-      message.error('Ошибка обновления заявки');
+    } catch (error: any) {
+      const data = error?.response?.data;
+      let msg = 'Ошибка обновления заявки';
+      if (typeof data === 'string') {
+        msg = data;
+      } else if (data && typeof data === 'object') {
+        if (typeof data.error === 'string') msg = data.error;
+        else if (typeof data.detail === 'string') msg = data.detail;
+        else {
+          const first = Object.entries(data)[0];
+          if (first) {
+            const [field, value] = first;
+            msg = `${field}: ${Array.isArray(value) ? value[0] : value}`;
+          }
+        }
+      }
+      message.error(msg);
     } finally { setSaving(false); }
   };
 
@@ -98,9 +121,27 @@ const OrdersEditPage: React.FC = () => {
     <Card>
       <Title level={3}>Редактировать заявку {orderNumber ? `№ ${orderNumber}` : ''}</Title>
       <Form form={form} layout="vertical" onFinish={onFinish} style={{ maxWidth: 600 }}>
-        <Form.Item name="client_id" label="Клиент" rules={[{ required: true }]}>
+        {!hasClient && (
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginBottom: 16 }}
+            message="Заявка от управляющей компании"
+            description={
+              `Клиент не привязан${managementCompany ? ` — заявка от ${managementCompany}` : ''}. ` +
+              'Поля «Клиент» и «Район» заполнять не обязательно, можно привязать клиента позже.'
+            }
+          />
+        )}
+        <Form.Item
+          name="client_id"
+          label="Клиент"
+          rules={hasClient ? [{ required: true, message: 'Выберите клиента' }] : []}
+          extra={hasClient ? undefined : 'Не привязан — заявка от УК/ТСЖ'}
+        >
           <Select
             showSearch
+            allowClear
             placeholder="🔍 Введите адрес или ФИО для поиска..."
             filterOption={false}
             onSearch={handleClientSearch}
@@ -110,8 +151,8 @@ const OrdersEditPage: React.FC = () => {
           />
         </Form.Item>
 
-        <Form.Item name="region_id" label="Район" rules={[{ required: true }]}>
-          <Select placeholder="Выберите район"
+        <Form.Item name="region_id" label="Район">
+          <Select placeholder="Выберите район" allowClear
             options={regions.map((r: any) => ({ value: r.id, label: r.name }))} />
         </Form.Item>
 
@@ -144,6 +185,29 @@ const OrdersEditPage: React.FC = () => {
         </Form.Item>
         <Form.Item name="photo_report_required" label="Фото/видео отчёт">
           <Select><Select.Option value={false}>Не требуется</Select.Option><Select.Option value={true}>Обязателен</Select.Option></Select>
+        </Form.Item>
+
+        <Divider>Документы</Divider>
+        <Form.Item name="contract_required" valuePropName="checked" style={{ marginBottom: 8 }}>
+          <Checkbox>Заключить договор</Checkbox>
+        </Form.Item>
+        <Form.Item noStyle shouldUpdate={(p, c) => p.contract_required !== c.contract_required}>
+          {({ getFieldValue }) => getFieldValue('contract_required') ? (
+            <Form.Item
+              name="contract_note"
+              label="Комментарий по договору (мастер увидит его в заявке)"
+              rules={[{ required: true, message: 'Укажите, что именно нужно сделать по договору' }]}
+            >
+              <Input.TextArea rows={2} placeholder="Например: перезаключить договор №101 на новое лицо" />
+            </Form.Item>
+          ) : null}
+        </Form.Item>
+        <Form.Item
+          name="act_required"
+          valuePropName="checked"
+          extra="Мастер не сможет закрыть заявку без фото подписанного акта. Акт попадёт в карточку УК."
+        >
+          <Checkbox>Подписать акт выполненных работ</Checkbox>
         </Form.Item>
 
         <Divider>Мастер</Divider>

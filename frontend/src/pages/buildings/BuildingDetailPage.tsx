@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import {
   Typography, Card, Descriptions, Tag, Space, Button, Divider, Table,
   message, Spin, Modal, Form, Input, InputNumber, Select, Popconfirm,
+  Alert, Row, Col, Checkbox,
 } from 'antd';
 import {
   ArrowLeftOutlined, EditOutlined, PlusOutlined, DeleteOutlined,
@@ -9,6 +10,8 @@ import {
 } from '@ant-design/icons';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import api from '../../services/api';
+import { useAuth } from '../../contexts/AuthContext';
+import { can } from '../../utils/access';
 import dayjs from 'dayjs';
 
 const { Title, Text } = Typography;
@@ -23,6 +26,9 @@ const SYSTEM_TYPES: Record<string, string> = {
 const BuildingDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const { user } = useAuth();
+  // Объединение домов — только для тех, кто управляет домами
+  const canMergeBuildings = can(user, 'buildings_manage');
   const [building, setBuilding] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [editModalOpen, setEditModalOpen] = useState(false);
@@ -50,6 +56,26 @@ const BuildingDetailPage: React.FC = () => {
   const [residentModalOpen, setResidentModalOpen] = useState(false);
   const [residentForm] = Form.useForm();
   const [addingResident, setAddingResident] = useState(false);
+
+  // Модалка генерации квартир на дом/подъезд
+  const [genModalOpen, setGenModalOpen] = useState(false);
+  const [genForm] = Form.useForm();
+  const [generating, setGenerating] = useState(false);
+
+  // Объединение домов-дублей
+  const [mergeModalOpen, setMergeModalOpen] = useState(false);
+  const [similarLoading, setSimilarLoading] = useState(false);
+  const [similar, setSimilar] = useState<any[]>([]);
+  const [mergeSelected, setMergeSelected] = useState<number[]>([]);
+  const [merging, setMerging] = useState(false);
+  const [mergeSearch, setMergeSearch] = useState('');
+  const [mergeSearching, setMergeSearching] = useState(false);
+
+  // Дубли жителей в доме
+  const [dedupeModalOpen, setDedupeModalOpen] = useState(false);
+  const [dedupeLoading, setDedupeLoading] = useState(false);
+  const [dedupeRunning, setDedupeRunning] = useState(false);
+  const [dedupeReport, setDedupeReport] = useState<any>(null);
 
   // 2GIS ссылка
   const gisUrl = building
@@ -163,13 +189,160 @@ const BuildingDetailPage: React.FC = () => {
         phone: values.phone || '',
         entrance_number: values.entrance_number || '',
       });
-      message.success(`Добавлен житель в кв. ${res.data.apartment}`);
+      message.success(`Добавлен житель в кв. ${res.data.apartment} (всего в квартире: ${res.data.residents_count})`);
       setResidentModalOpen(false);
       residentForm.resetFields();
       fetchAll();
     } catch (e: any) {
       message.error(e?.response?.data?.error || 'Ошибка добавления');
     } finally { setAddingResident(false); }
+  };
+
+  // Добавить ещё одного жителя в уже существующую квартиру
+  const openResidentForFlat = (flat: any) => {
+    residentForm.resetFields();
+    residentForm.setFieldsValue({
+      apartment: flat?.number,
+      entrance_number: flat?.entrance_number ? String(flat.entrance_number) : undefined,
+    });
+    setResidentModalOpen(true);
+  };
+
+  // Генерация квартир на весь дом или на подъезд
+  const openGenModal = () => {
+    genForm.resetFields();
+    genForm.setFieldsValue({ scope: 'house', create_clients: true });
+    setGenModalOpen(true);
+  };
+
+  const handleGenerateApartments = async (values: any) => {
+    setGenerating(true);
+    try {
+      const payload: any = { create_clients: values.create_clients ?? true };
+      if (values.scope === 'entrance' && values.entrance_id) {
+        payload.entrance_id = values.entrance_id;
+      }
+      if (values.apartment_from) payload.apartment_from = values.apartment_from;
+      if (values.apartment_to) payload.apartment_to = values.apartment_to;
+      const res = await api.post(`/buildings/${id}/generate_apartments/`, payload);
+      const d = res.data;
+      message.success(
+        `Создано квартир: ${d.apartments_created}, уже было: ${d.apartments_existed}` +
+        (d.clients_created ? `, жителей: ${d.clients_created}` : '')
+      );
+      if ((d.entrances_without_ranges || []).length > 0) {
+        message.warning(`Без диапазона квартир (пропущены): подъезды ${d.entrances_without_ranges.join(', ')}`);
+      }
+      setGenModalOpen(false);
+      fetchAll();
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || 'Ошибка генерации квартир');
+    } finally { setGenerating(false); }
+  };
+
+  // ── Объединение домов-дублей ─────────────────────────────────────
+  const openMergeModal = async () => {
+    setMergeModalOpen(true);
+    setMergeSearch('');
+    setMergeSelected([]);
+    setSimilar([]);
+    setSimilarLoading(true);
+    try {
+      const res = await api.get(`/buildings/${id}/similar/`);
+      setSimilar(res.data || []);
+    } catch {
+      message.error('Не удалось подобрать похожие дома');
+    } finally {
+      setSimilarLoading(false);
+    }
+  };
+
+  // Ручной поиск дома в базе (если автоподбор не нашёл дубль)
+  const searchBuildingsForMerge = async (q: string) => {
+    if (q.trim().length < 3) return;
+    setMergeSearching(true);
+    try {
+      const res = await api.get('/buildings/', { params: { search: q.trim() } });
+      const rows: any[] = res.data.results || res.data || [];
+      const found = rows
+        .filter((b: any) => String(b.id) !== String(id))
+        .slice(0, 20)
+        .map((b: any) => ({
+          id: b.id,
+          full_address: `${b.city ? b.city + ', ' : ''}${b.street_name}, д. ${b.house_number}${b.building_number ? ` корп. ${b.building_number}` : ''}${b.liter ? ` лит. ${b.liter}` : ''}`,
+          clients_count: b.residents_count ?? b.clients_count,
+          orders_count: b.orders_count,
+          score: null,
+        }));
+      // Добавляем найденные, не дублируя уже показанные
+      setSimilar(prev => {
+        const seen = new Set(prev.map(p => p.id));
+        return [...prev, ...found.filter((f: any) => !seen.has(f.id))];
+      });
+    } catch {
+      message.error('Ошибка поиска');
+    } finally {
+      setMergeSearching(false);
+    }
+  };
+
+  const handleMerge = async () => {
+    if (mergeSelected.length === 0) {
+      message.warning('Выберите дом, который нужно присоединить');
+      return;
+    }
+    setMerging(true);
+    try {
+      const res = await api.post(`/buildings/${id}/merge/`, { source_ids: mergeSelected });
+      const d = res.data;
+      message.success(
+        `Объединено домов: ${(d.merged || []).length}. ` +
+        `Перенесено: жителей ${d.clients_moved}, заявок ${d.orders_moved}, ` +
+        `квартир ${d.apartments_moved}, подъездов ${d.entrances_moved}`
+      );
+      setMergeModalOpen(false);
+      setMergeSelected([]);
+      fetchAll();
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || 'Ошибка объединения');
+    } finally {
+      setMerging(false);
+    }
+  };
+
+  // ── Дубли жителей (одинаковый л/с или ФИО+телефон в одной квартире) ──
+  const openDedupeModal = async () => {
+    setDedupeModalOpen(true);
+    setDedupeReport(null);
+    setDedupeLoading(true);
+    try {
+      const res = await api.post(`/buildings/${id}/dedupe_clients/`, { dry_run: true });
+      setDedupeReport(res.data);
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || 'Не удалось проверить дубли');
+    } finally {
+      setDedupeLoading(false);
+    }
+  };
+
+  const handleDedupeClients = async () => {
+    setDedupeRunning(true);
+    try {
+      const res = await api.post(`/buildings/${id}/dedupe_clients/`, { dry_run: false });
+      const d = res.data;
+      const moved = d.moved || {};
+      message.success(
+        `Объединено карточек: ${d.clients_merged}. ` +
+        `Перенесено заявок: ${moved.orders || 0}, оборудования: ${moved.equipment || 0}, ` +
+        `платежей: ${moved.payments || 0}`
+      );
+      setDedupeModalOpen(false);
+      fetchAll();
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || 'Ошибка объединения дублей');
+    } finally {
+      setDedupeRunning(false);
+    }
   };
 
   // Смена УК
@@ -297,6 +470,12 @@ const BuildingDetailPage: React.FC = () => {
           {building.building_number ? ` корп. ${building.building_number}` : ''}
         </Title>
         <Button type="primary" icon={<EditOutlined />} onClick={openEdit}>Редактировать</Button>
+        {canMergeBuildings && (
+          <Button icon={<ApartmentOutlined />} onClick={openMergeModal}>Объединить</Button>
+        )}
+        {canMergeBuildings && (
+          <Button icon={<ApartmentOutlined />} onClick={openDedupeModal}>Дубли жителей</Button>
+        )}
         <Button icon={<EnvironmentOutlined />} onClick={() => window.open(gisUrl, '_blank')}>2GIS</Button>
         {building.dadata_verified && <Tag color="green" icon={<EnvironmentOutlined />}>Dadata ✓</Tag>}
       </Space>
@@ -368,13 +547,20 @@ const BuildingDetailPage: React.FC = () => {
       <Card
         title={`🚪 Квартиры (${apartmentsList.length})`}
         extra={
-          <Button type="primary" size="small" icon={<PlusOutlined />} onClick={() => { residentForm.resetFields(); setResidentModalOpen(true); }}>
-            Добавить квартиру
-          </Button>
+          <Space>
+            <Button size="small" type="dashed" icon={<ApartmentOutlined />} onClick={openGenModal}>
+              Сгенерировать квартиры
+            </Button>
+            <Button type="primary" size="small" icon={<PlusOutlined />} onClick={() => openResidentForFlat(null)}>
+              Добавить жителя
+            </Button>
+          </Space>
         }
       >
         {apartmentsList.length === 0 ? (
-          <Text type="secondary">Нет жителей. Нажмите «Добавить квартиру» чтобы добавить первого жителя.</Text>
+          <Text type="secondary">
+            Нет квартир. Нажмите «Сгенерировать квартиры», чтобы создать их сразу на весь дом или на подъезд.
+          </Text>
         ) : (
           <Table
             dataSource={apartmentsList}
@@ -383,6 +569,8 @@ const BuildingDetailPage: React.FC = () => {
             pagination={{ pageSize: 100, showSizeChanger: true, pageSizeOptions: ['50', '100', '200', '500'], showTotal: (t: number) => `Всего: ${t}` }}
             columns={[
               { title: 'Кв.', dataIndex: 'number', key: 'num', width: 80 },
+              { title: 'Под.', dataIndex: 'entrance_number', key: 'ent', width: 70,
+                render: (v: number) => v ? <Tag>{v}</Tag> : '—' },
               { title: 'Жителей', dataIndex: 'residents_count', key: 'rc', width: 100,
                 render: (v: number, r: any) => (
                   <Space>
@@ -394,29 +582,35 @@ const BuildingDetailPage: React.FC = () => {
               {
                 title: 'Жители', key: 'res', width: 300,
                 render: (_: any, r: any) => (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                    {(r.residents || []).map((res: any) => (
-                      <Tag key={res.id} color={res.is_active !== false ? 'blue' : 'default'}>
-                        <Link to={`/clients/${res.id}`} style={{ color: 'inherit' }}>
-                          {res.name || res.phone}
-                        </Link>
-                      </Tag>
-                    ))}
-                  </div>
+                  (r.residents || []).length === 0
+                    ? <Text type="secondary" style={{ fontSize: 12 }}>нет жителей</Text>
+                    : <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                        {(r.residents || []).map((res: any) => (
+                          <Tag key={res.id} color={res.is_active !== false ? 'blue' : 'default'}>
+                            <Link to={`/clients/${res.id}`} style={{ color: 'inherit' }}>
+                              {res.name || res.phone}
+                            </Link>
+                          </Tag>
+                        ))}
+                      </div>
                 ),
               },
               {
-                title: '', key: 'act', width: 80,
+                title: '', key: 'act', width: 190,
                 render: (_: any, r: any) => {
                   const firstResident = r.residents?.[0];
-                  if (firstResident) {
-                    return (
-                      <Link to={`/clients/${firstResident.id}`}>
-                        <Button size="small" icon={<ApartmentOutlined />}>Открыть</Button>
-                      </Link>
-                    );
-                  }
-                  return <Button size="small" disabled>—</Button>;
+                  return (
+                    <Space size="small">
+                      <Button size="small" icon={<PlusOutlined />} onClick={() => openResidentForFlat(r)}>
+                        Житель
+                      </Button>
+                      {firstResident ? (
+                        <Link to={`/clients/${firstResident.id}`}>
+                          <Button size="small" icon={<ApartmentOutlined />}>Открыть</Button>
+                        </Link>
+                      ) : null}
+                    </Space>
+                  );
                 },
               },
             ]}
@@ -432,6 +626,9 @@ const BuildingDetailPage: React.FC = () => {
         footer={null}
         width={450}
       >
+        <p style={{ marginTop: 0, color: '#888' }}>
+          В одной квартире может быть несколько жителей — добавьте каждого отдельно.
+        </p>
         <Form form={residentForm} layout="vertical" onFinish={handleAddResident}>
           <Form.Item name="apartment" label="Номер квартиры" rules={[{ required: true, message: 'Введите номер' }]}>
             <Input placeholder="например: 544" />
@@ -445,7 +642,7 @@ const BuildingDetailPage: React.FC = () => {
           <Form.Item name="entrance_number" label="Номер подъезда">
             <Select placeholder="Выберите подъезд" allowClear>
               {(building?.entrances || []).map((e: any) => (
-                <Select.Option key={e.id} value={e.number}>Подъезд {e.number}</Select.Option>
+                <Select.Option key={e.id} value={String(e.number)}>Подъезд {e.number}</Select.Option>
               ))}
             </Select>
           </Form.Item>
@@ -453,6 +650,190 @@ const BuildingDetailPage: React.FC = () => {
             Добавить
           </Button>
         </Form>
+      </Modal>
+
+      {/* Модалка: сгенерировать квартиры */}
+      <Modal
+        title="🏗 Сгенерировать квартиры"
+        open={genModalOpen}
+        onCancel={() => setGenModalOpen(false)}
+        footer={null}
+        width={520}
+      >
+        <Form form={genForm} layout="vertical" onFinish={handleGenerateApartments}
+          initialValues={{ scope: 'house', create_clients: true }}>
+          <Form.Item name="scope" label="Где создать квартиры">
+            <Select options={[
+              { label: `Весь дом (подъездов: ${(building?.entrances || []).length})`, value: 'house' },
+              { label: 'Только один подъезд', value: 'entrance' },
+            ]} />
+          </Form.Item>
+          <Form.Item noStyle shouldUpdate={(p, c) => p.scope !== c.scope}>
+            {({ getFieldValue }) => getFieldValue('scope') === 'entrance' ? (
+              <Form.Item name="entrance_id" label="Подъезд" rules={[{ required: true, message: 'Выберите подъезд' }]}
+                extra="Если у подъезда указан диапазон квартир, номера подставятся из него">
+                <Select placeholder="Выберите подъезд" options={(building?.entrances || []).map((e: any) => ({
+                  value: e.id,
+                  label: `Подъезд ${e.number}` + (e.apartment_from && e.apartment_to ? ` (кв. ${e.apartment_from}–${e.apartment_to})` : ' (диапазон не задан)'),
+                }))} />
+              </Form.Item>
+            ) : (
+              <Alert
+                type="info"
+                showIcon
+                style={{ marginBottom: 12 }}
+                message="Квартиры создаются по диапазонам подъездов"
+                description="Если ниже не указать свой диапазон, программа возьмёт «Квартиры с … по …» из каждого подъезда."
+              />
+            )}
+          </Form.Item>
+          <Row gutter={12}>
+            <Col span={12}>
+              <Form.Item name="apartment_from" label="Квартиры с">
+                <InputNumber min={1} style={{ width: '100%' }} placeholder="например 1" />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="apartment_to" label="по">
+                <InputNumber min={1} style={{ width: '100%' }} placeholder="например 120" />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Form.Item name="create_clients" valuePropName="checked"
+            extra="Нужно для тарифов и заявок: в каждой новой квартире создаётся запись «Квартира N». Уже существующие квартиры и жители не меняются.">
+            <Checkbox defaultChecked>Создавать записи жителей (Квартира N)</Checkbox>
+          </Form.Item>
+          <Button type="primary" htmlType="submit" loading={generating} block>
+            Сгенерировать
+          </Button>
+        </Form>
+      </Modal>
+
+      {/* Модалка: объединение домов-дублей */}
+      <Modal
+        title="🔗 Объединить с другим домом"
+        open={mergeModalOpen}
+        onCancel={() => setMergeModalOpen(false)}
+        width={760}
+        okText={mergeSelected.length ? `Объединить (${mergeSelected.length})` : 'Объединить'}
+        onOk={handleMerge}
+        okButtonProps={{ disabled: mergeSelected.length === 0, loading: merging }}
+      >
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="Текущий дом останется, выбранные будут присоединены к нему и удалены"
+          description="Переносятся жители (квартиры), заявки, подъезды, системы. Одинаковые подъезды и квартиры сольются, история не потеряется."
+        />
+        <Space style={{ marginBottom: 8 }} wrap>
+          <Input.Search
+            placeholder="Найти дом по адресу (если нет в списке)"
+            value={mergeSearch}
+            onChange={(e) => setMergeSearch(e.target.value)}
+            onSearch={searchBuildingsForMerge}
+            loading={mergeSearching}
+            allowClear
+            style={{ width: 400 }}
+          />
+        </Space>
+        {similarLoading ? (
+          <div style={{ textAlign: 'center', padding: 20 }}><Spin /></div>
+        ) : similar.length === 0 ? (
+          <Text type="secondary">
+            Похожих домов не найдено. Попробуйте найти дом вручную через поиск выше.
+          </Text>
+        ) : (
+          <Table
+            dataSource={similar}
+            rowKey="id"
+            size="small"
+            pagination={{ pageSize: 10 }}
+            rowSelection={{
+              selectedRowKeys: mergeSelected,
+              onChange: (keys) => setMergeSelected(keys as number[]),
+            }}
+            columns={[
+              { title: 'Адрес дома-дубля', key: 'addr',
+                render: (_: any, r: any) => (
+                  <Space>
+                    {r.score != null && <Tag color={r.score >= 9 ? 'red' : 'orange'}>{r.score >= 9 ? 'дубль?' : 'похож'}</Tag>}
+                    <span>{r.full_address}</span>
+                  </Space>
+                ) },
+              { title: 'Жителей', dataIndex: 'clients_count', width: 100,
+                render: (v: number) => v ?? '—' },
+              { title: 'Квартир', dataIndex: 'apartments_count', width: 100,
+                render: (v: number) => v ?? '—' },
+              { title: 'Заявок', dataIndex: 'orders_count', width: 100,
+                render: (v: number) => v ?? '—' },
+              { title: '', key: 'open', width: 90,
+                render: (_: any, r: any) => <Link to={`/buildings/${r.id}`} target="_blank"><Button size="small">Открыть</Button></Link> },
+            ]}
+          />
+        )}
+      </Modal>
+
+      {/* Модалка: дубли жителей в доме */}
+      <Modal
+        title="🧹 Дубли жителей в этом доме"
+        open={dedupeModalOpen}
+        onCancel={() => setDedupeModalOpen(false)}
+        width={780}
+        okText={dedupeReport?.groups_count
+          ? `Объединить (${dedupeReport.groups.reduce((s: number, g: any) => s + (g.duplicates?.length || 0), 0)})`
+          : 'Объединить'}
+        onOk={handleDedupeClients}
+        okButtonProps={{ disabled: !dedupeReport?.groups_count, loading: dedupeRunning }}
+      >
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="Дубли определяются только при точном совпадении"
+          description="Либо одинаковый лицевой счёт, либо одна квартира + одинаковое ФИО + телефон. Заявки, оборудование, платежи и комментарии переносятся на оставляемую карточку."
+        />
+        {dedupeLoading ? (
+          <div style={{ textAlign: 'center', padding: 20 }}><Spin /></div>
+        ) : !dedupeReport?.groups_count ? (
+          <Text type="secondary">Дублей жителей не найдено.</Text>
+        ) : (
+          <>
+            <Text strong style={{ display: 'block', marginBottom: 8 }}>
+              Найдено групп: {dedupeReport.groups_count}
+              {' '}— будет удалено лишних карточек: {dedupeReport.groups.reduce((s: number, g: any) => s + (g.duplicates?.length || 0), 0)}
+            </Text>
+            <Table
+              dataSource={dedupeReport.groups}
+              rowKey={(g: any) => String(g.keeper.id) + '-' + g.key}
+              size="small"
+              pagination={{ pageSize: 10 }}
+              columns={[
+                { title: 'Совпадение', dataIndex: 'key', width: 90,
+                  render: (k: string) => k === 'acc' ? <Tag color="red">л/с</Tag> : <Tag color="orange">ФИО+тел</Tag> },
+                { title: 'Оставить', key: 'keeper', render: (_: any, g: any) => (
+                  <div>
+                    <Text strong>{g.keeper.name}</Text>
+                    {g.keeper.apartment ? <span> — кв. {g.keeper.apartment}</span> : null}
+                    <div style={{ fontSize: 11, color: '#888' }}>
+                      {g.keeper.personal_account ? `л/с ${g.keeper.personal_account}` : ''} {g.keeper.phone || ''}
+                    </div>
+                  </div>
+                ) },
+                { title: 'Убрать (дубли)', key: 'dups', render: (_: any, g: any) => (
+                  <div>
+                    {(g.duplicates || []).map((d: any) => (
+                      <div key={d.id} style={{ fontSize: 12 }}>
+                        {d.name}{d.apartment ? ` — кв. ${d.apartment}` : ''}
+                        {d.personal_account ? ` (л/с ${d.personal_account})` : ''}
+                      </div>
+                    ))}
+                  </div>
+                ) },
+              ]}
+            />
+          </>
+        )}
       </Modal>
 
       {/* История заявок */}

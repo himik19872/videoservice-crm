@@ -26,7 +26,7 @@ const OrdersConfirmPage: React.FC = () => {
     setLoading(true);
     try {
       // Получаем выполненные заявки, ожидающие подтверждения
-      const response = await api.get('/orders/?status=completed');
+      const response = await api.get('/orders/?status=completed&page_size=500');
       setOrders(response.data.results || response.data);
     } catch (error) {
       message.error('Ошибка загрузки заявок');
@@ -127,14 +127,29 @@ const OrdersConfirmPage: React.FC = () => {
       ),
     },
     {
+      title: 'Описание',
+      key: 'description',
+      width: 260,
+      render: (_: any, record: Order) => (
+        <div style={{ whiteSpace: 'normal', wordBreak: 'break-word', lineHeight: 1.35 }}>
+          {(record as any).description || '-'}
+        </div>
+      ),
+    },
+    {
       title: 'Что сделал мастер',
       key: 'completion_note',
       width: 320,
-      render: (_: any, record: Order) => {
-        const completedHistory = ((record.history || []) as any[])
-          .filter(h => h.new_status === 'completed' && (h.notes || '').trim())
-          .sort((a, b) => new Date(a.changed_at || 0).getTime() - new Date(b.changed_at || 0).getTime());
-        const note = completedHistory.length ? completedHistory[completedHistory.length - 1].notes : '';
+      render: (_: any, record: any) => {
+        // Бэкенд отдаёт последнюю запись истории о завершении (completion_note);
+        // history оставляем как fallback для старых/полных ответов
+        let note = (record.completion_note || '').trim();
+        if (!note) {
+          const completedHistory = ((record.history || []) as any[])
+            .filter((h: any) => h.new_status === 'completed' && (h.notes || '').trim())
+            .sort((a: any, b: any) => new Date(a.changed_at || 0).getTime() - new Date(b.changed_at || 0).getTime());
+          note = completedHistory.length ? completedHistory[completedHistory.length - 1].notes : '';
+        }
         return note
           ? <div style={{ whiteSpace: 'normal', wordBreak: 'break-word', lineHeight: 1.35 }}>{note}</div>
           : <span style={{ color: '#bbb' }}>не указано</span>;

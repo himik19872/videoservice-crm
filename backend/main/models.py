@@ -178,6 +178,10 @@ class BuildingEntrance(models.Model):
     access_code = models.CharField(max_length=100, blank=True, verbose_name=_('Код открытия двери'))
     programming_code = models.CharField(max_length=100, blank=True, verbose_name=_('Код программирования ключей'))
     notes = models.TextField(blank=True, verbose_name=_('Примечания'))
+    # Контактное лицо подъезда (из адресной базы)
+    contact_name = models.CharField(blank=True, max_length=200, verbose_name=_('Старший/контакт (ФИО)'))
+    contact_phone = models.CharField(blank=True, max_length=200, verbose_name=_('Телефон контакта'))
+    contact_role = models.CharField(blank=True, max_length=50, verbose_name=_('Роль контакта'))
 
     class Meta:
         verbose_name = _('Подъезд дома')
@@ -708,6 +712,32 @@ class Order(models.Model):
     sla_escalated_at = models.DateTimeField(null=True, blank=True,
         verbose_name=_('Эскалация отправлена'))
 
+    # ── Контроль заявки ──────────────────────────────────────────────────
+    is_on_control = models.BooleanField(default=False, db_index=True, verbose_name=_('На контроле'))
+    control_reason = models.TextField(blank=True, default='', verbose_name=_('Причина контроля'))
+    control_at = models.DateTimeField(null=True, blank=True, verbose_name=_('Поставлена на контроль'))
+    control_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='control_marked_orders', verbose_name=_('Поставил на контроль'))
+    controller = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='controlled_orders', verbose_name=_('Контролирует'))
+    control_reminder_sent_at = models.DateTimeField(null=True, blank=True,
+        verbose_name=_('Напоминание контролирующему'))
+
+    # ── Перенос заявки ──────────────────────────────────────────────────
+    postpone_reason = models.TextField(blank=True, default='', verbose_name=_('Причина переноса'))
+    postponed_at = models.DateTimeField(null=True, blank=True, verbose_name=_('Когда перенесена'))
+    postponed_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='postponed_orders', verbose_name=_('Кто перенёс'))
+
+    # ── Подъезд (адресная структура) ─────────────────────────────────────
+    building_entrance = models.ForeignKey('BuildingEntrance', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='orders', verbose_name=_('Подъезд'))
+
+    # ── Документы: договор и акт ─────────────────────────────────────────
+    contract_required = models.BooleanField(default=False, verbose_name=_('Заключить договор'))
+    contract_note = models.TextField(blank=True, default='', verbose_name=_('Комментарий по договору для мастера'))
+    act_required = models.BooleanField(default=False, verbose_name=_('Подписать акт выполненных работ'))
+
     class Meta:
         verbose_name = _('Заявка')
         verbose_name_plural = _('Заявки')
@@ -1098,7 +1128,7 @@ class OrderMedia(models.Model):
     """Фото/видео отчёты мастера по заявке"""
     order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name='media', verbose_name=_('Заявка'))
     file = models.FileField(upload_to='orders/%Y/%m/', verbose_name=_('Файл'))
-    file_type = models.CharField(max_length=10, choices=[('image', _('Фото')), ('video', _('Видео'))], verbose_name=_('Тип'))
+    file_type = models.CharField(max_length=10, choices=[('image', _('Фото')), ('video', _('Видео')), ('act', _('Акт выполненных работ'))], verbose_name=_('Тип'))
     uploaded_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, verbose_name=_('Загрузил'))
     notes = models.CharField(max_length=500, blank=True, verbose_name=_('Описание'))
     uploaded_at = models.DateTimeField(auto_now_add=True, verbose_name=_('Загружено'))
@@ -2884,6 +2914,97 @@ class StorageLocation(models.Model):
         if self.capacity <= 0:
             return False
         return self.items_count >= self.capacity
+
+
+# ── Адресная база (staging-строки из Excel) ──────────────────────────────
+
+class AddressBaseRow(models.Model):
+    """Строка импортированной адресной базы (предпросмотр и применение к домам)."""
+    STATUS_CHOICES = [
+        ('new', _('Новая')),
+        ('applied', _('Применена')),
+        ('skipped', _('Пропущена')),
+        ('conflict', _('Конфликт')),
+    ]
+
+    source_file = models.CharField(max_length=255, verbose_name=_('Файл-источник'))
+    source_sheet = models.CharField(max_length=100, blank=True, verbose_name=_('Лист'))
+    source_row = models.PositiveIntegerField(default=0, verbose_name=_('Строка в файле'))
+    raw_text = models.TextField(blank=True, verbose_name=_('Исходный текст (ФИО/адрес/панель)'))
+    settlement = models.CharField(max_length=200, blank=True, verbose_name=_('Населённый пункт'))
+    street = models.CharField(max_length=300, blank=True, verbose_name=_('Улица'))
+    house = models.CharField(max_length=50, blank=True, verbose_name=_('Дом'))
+    building_number = models.CharField(max_length=30, blank=True, verbose_name=_('Корпус/строение'))
+    liter = models.CharField(max_length=10, blank=True, verbose_name=_('Литера'))
+    entrance_hint = models.CharField(max_length=50, blank=True, verbose_name=_('№ подъезда (из файла)'))
+    apartment_from = models.PositiveIntegerField(null=True, blank=True, verbose_name=_('Квартиры с'))
+    apartment_to = models.PositiveIntegerField(null=True, blank=True, verbose_name=_('Квартиры по'))
+    apartments_in_range = models.PositiveIntegerField(null=True, blank=True, verbose_name=_('Квартир в диапазоне'))
+    apartments_total = models.PositiveIntegerField(null=True, blank=True, verbose_name=_('Всего квартир в доме'))
+    entrances_count = models.PositiveIntegerField(null=True, blank=True, verbose_name=_('Подъездов в доме'))
+    served_count = models.PositiveIntegerField(null=True, blank=True, verbose_name=_('Обслуживается квартир'))
+    contact_name = models.CharField(max_length=200, blank=True, verbose_name=_('ФИО старшего'))
+    contact_phone = models.CharField(max_length=200, blank=True, verbose_name=_('Телефон старшего'))
+    contact_role = models.CharField(max_length=50, blank=True, verbose_name=_('Роль контакта'))
+    contact_apartment = models.CharField(max_length=20, blank=True, verbose_name=_('Квартира контакта'))
+    panel_brand = models.CharField(max_length=100, blank=True, verbose_name=_('Бренд панели'))
+    panel_model = models.CharField(max_length=100, blank=True, verbose_name=_('Модель панели'))
+    panel_ip = models.CharField(max_length=100, blank=True, verbose_name=_('IP панели'))
+    panel_code = models.CharField(max_length=100, blank=True, verbose_name=_('Код панели'))
+    code_raw = models.TextField(blank=True, verbose_name=_('Код(ы) — исходный текст'))
+    programming_code = models.CharField(max_length=200, blank=True, verbose_name=_('Коды программирования/доступа'))
+    extra_data = models.TextField(blank=True, verbose_name=_('Прочие колонки (сырые)'))
+    equipment_raw = models.TextField(blank=True, verbose_name=_('Оборудование (сырое)'))
+    tariff_current = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True,
+                                         verbose_name=_('Актуальный тариф'))
+    tariff_date = models.DateField(null=True, blank=True, verbose_name=_('Тариф действует с'))
+    tariff_history = models.TextField(blank=True, verbose_name=_('История тарифов (сырая)'))
+    management_type = models.CharField(max_length=10, blank=True, verbose_name=_('Тип УК'))
+    management_name = models.CharField(max_length=300, blank=True, verbose_name=_('Название УК'))
+    excluded_raw = models.TextField(blank=True, verbose_name=_('Нет квартир/должники'))
+    notes_raw = models.TextField(blank=True, verbose_name=_('Примечания'))
+    building_comment = models.TextField(blank=True, verbose_name=_('Сформированный комментарий дома'))
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='new', verbose_name=_('Статус'))
+    imported_at = models.DateTimeField(auto_now_add=True, verbose_name=_('Импортирована'))
+    applied_at = models.DateTimeField(null=True, blank=True, verbose_name=_('Применена'))
+    applied_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name='address_base_rows_applied', verbose_name=_('Применил'))
+    building = models.ForeignKey(Building, on_delete=models.SET_NULL, null=True, blank=True,
+                                 related_name='address_base_rows', verbose_name=_('Дом'))
+    entrance = models.ForeignKey(BuildingEntrance, on_delete=models.SET_NULL, null=True, blank=True,
+                                 related_name='address_base_rows', verbose_name=_('Подъезд'))
+
+    class Meta:
+        verbose_name = _('Строка адресной базы')
+        verbose_name_plural = _('Строки адресной базы')
+        ordering = ['source_file', 'source_sheet', 'source_row']
+        indexes = [
+            models.Index(fields=['settlement', 'street', 'house', 'building_number'],
+                         name='main_addres_settle_idx'),
+            models.Index(fields=['status'], name='main_addres_status_idx'),
+        ]
+
+    def __str__(self):
+        return f'{self.street} {self.house} — {self.contact_name or self.raw_text[:40]}'
+
+
+class BuildingDuplicateIgnore(models.Model):
+    """Пара домов, которую пользователь отметил как «не дубль»."""
+    building_a = models.ForeignKey(Building, on_delete=models.CASCADE,
+                                   related_name='duplicate_ignore_as_a', verbose_name=_('Дом 1'))
+    building_b = models.ForeignKey(Building, on_delete=models.CASCADE,
+                                   related_name='duplicate_ignore_as_b', verbose_name=_('Дом 2'))
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+                                   verbose_name=_('Кто отметил'))
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name=_('Когда'))
+
+    class Meta:
+        verbose_name = _('Не дубль дома')
+        verbose_name_plural = _('Не дубли домов')
+        unique_together = {('building_a', 'building_b')}
+
+    def __str__(self):
+        return f'{self.building_a_id} ≠ {self.building_b_id}'
 
 
 # ── Сигналы ──────────────────────────────────────────────────────────────

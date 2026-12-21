@@ -7,7 +7,7 @@ import {
   HomeOutlined, CalendarOutlined, MessageOutlined, CalculatorOutlined, ToolOutlined, BankOutlined, FileTextOutlined,
   UserOutlined, CheckCircleOutlined, FileExcelOutlined, HddOutlined,
   PhoneOutlined, ApartmentOutlined, SwapOutlined, SafetyCertificateOutlined,
-  AuditOutlined, BookOutlined, ClearOutlined,
+  AuditOutlined, BookOutlined, ClearOutlined, MergeCellsOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
@@ -27,6 +27,7 @@ const MENU_PERMS: Record<string, string> = {
   '/dispatchers': 'users_manage',
   '/regions': 'buildings_view',
   '/buildings': 'buildings_view',
+  '/buildings/duplicates': 'buildings_manage',
   '/management-companies': 'companies_view',
   '/entrances': 'buildings_view',
   '/tariffs': 'tariffs_view',
@@ -121,6 +122,11 @@ const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
       key: '/buildings',
       icon: <HomeOutlined />,
       label: 'Дома',
+    },
+    {
+      key: '/buildings/duplicates',
+      icon: <MergeCellsOutlined />,
+      label: 'Дубли домов',
     },
     {
       key: '/management-companies',

@@ -28,7 +28,7 @@ from .views import (
     import_clients_excel_view, import_erc_excel_view, import_preview_view,
     convert_excel_view, import_unified_view, import_clients_csv_view, download_sample_csv_view,
     import_beward_ip_view, import_beward_codes_view, import_beward_relink_view, import_xlsx_direct_view, import_xlsx_preview_view,
-    import_erc_update_view,
+    import_erc_update_view, import_job_status_view,
     system_stats_view, export_clients_excel_view, cleanup_media_view,
     erc_report_summary_view,
     migration_export_model_view, migration_start_view, migration_status_view,
@@ -47,6 +47,7 @@ from .asterisk_views import (
 from .max_views import MaxSettingsViewSet, max_webhook_view
 from .telegram_views import TelegramSettingsViewSet, telegram_webhook_view
 from .inventory_views import issue_zip_to_master, master_inventory
+from .address_base_views import import_address_base_preview_view, import_address_base_view
 from .cash_views import CashRegisterViewSet
 from .views import master_card  # noqa: E402
 
@@ -126,6 +127,9 @@ urlpatterns = [
     path('import/beward-ip/', import_beward_ip_view, name='import-beward-ip'),
     path('import/beward-codes/', import_beward_codes_view, name='import-beward-codes'),
     path('import/beward-relink/', import_beward_relink_view, name='import-beward-relink'),
+    path('import/address-base/preview/', import_address_base_preview_view, name='import-address-base-preview'),
+    path('import/address-base/', import_address_base_view, name='import-address-base'),
+    path('import/jobs/<str:job_id>/', import_job_status_view, name='import-job-status'),
     path('import/xlsx-direct/', import_xlsx_direct_view, name='import-xlsx-direct'),
     path('import/xlsx-preview/', import_xlsx_preview_view, name='import-xlsx-preview'),
     # Отдельные вкладки для каждого формата

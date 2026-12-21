@@ -2,6 +2,7 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth.models import User
 from .models import Region, Master, Client, Equipment, Order, OrderHistory, Report, Building, TraccarSettings, TraccarDevice, ErcAccount, ErcBillingRecord
+from .models import AddressBaseRow
 
 
 class MasterInline(admin.StackedInline):
@@ -139,3 +140,12 @@ class TraccarDeviceAdmin(admin.ModelAdmin):
     list_filter = ['is_online']
     search_fields = ['device_name', 'master__user__first_name', 'master__user__last_name']
     raw_id_fields = ['master']
+
+
+@admin.register(AddressBaseRow)
+class AddressBaseRowAdmin(admin.ModelAdmin):
+    list_display = ['source_file', 'source_row', 'settlement', 'street', 'house',
+                    'building', 'contact_name', 'status']
+    list_filter = ['status', 'source_file']
+    search_fields = ['settlement', 'street', 'house', 'contact_name', 'contact_phone', 'raw_text']
+    readonly_fields = ['imported_at', 'applied_at']

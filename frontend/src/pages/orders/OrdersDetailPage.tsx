@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Card, Typography, Spin, Tag, Space, Descriptions, Button, Divider, message, Modal, Select, Row, Col, Tabs, Input, InputNumber, List, Avatar, Table, Checkbox, Popconfirm, DatePicker, TimePicker } from 'antd';
+import { Card, Typography, Spin, Tag, Space, Descriptions, Button, Divider, message, Modal, Select, Row, Col, Tabs, Input, InputNumber, List, Avatar, Table, Checkbox, Popconfirm, DatePicker, TimePicker, Alert, Upload, Image } from 'antd';
 import { ArrowLeftOutlined, EditOutlined, PoweroffOutlined, PauseCircleOutlined, QuestionCircleOutlined, UndoOutlined, CheckOutlined, AimOutlined, EnvironmentOutlined, DollarOutlined, ToolOutlined, SendOutlined, PlusOutlined, MinusCircleOutlined, LinkOutlined, DisconnectOutlined, FileTextOutlined, CalendarOutlined, TeamOutlined, UserSwitchOutlined } from '@ant-design/icons';
 import { useNavigate, useParams } from 'react-router-dom';
 import api from '../../services/api';
@@ -34,6 +34,15 @@ const OrdersDetailPage: React.FC = () => {
   const [helperModalOpen, setHelperModalOpen] = useState(false);
   const [selectedHelperIds, setSelectedHelperIds] = useState<number[]>([]);
   const [scheduledAt, setScheduledAt] = useState<string | null>(null);
+  // Контроль заявки и перенос даты
+  const [controlModalOpen, setControlModalOpen] = useState(false);
+  const [controlReason, setControlReason] = useState('');
+  const [controllerId, setControllerId] = useState<number | null>(null);
+  const [controlSaving, setControlSaving] = useState(false);
+  const [postponeModalOpen, setPostponeModalOpen] = useState(false);
+  const [postponeDate, setPostponeDate] = useState<string | null>(null);
+  const [postponeReason, setPostponeReason] = useState('');
+  const [postponeSaving, setPostponeSaving] = useState(false);
   const [availableFrom, setAvailableFrom] = useState<string>('09:00');
   const [availableTo, setAvailableTo] = useState<string>('18:00');
   const [gpsHistory, setGpsHistory] = useState<any>(null);
@@ -41,16 +50,16 @@ const OrdersDetailPage: React.FC = () => {
   const [comments, setComments] = useState<any[]>([]);
   const [commentText, setCommentText] = useState('');
   const [commentsLoading, setCommentsLoading] = useState(false);
+  // Закрытие заявки: описание работ + причина просрочки
+  const [completeModalOpen, setCompleteModalOpen] = useState(false);
+  const [completeNotes, setCompleteNotes] = useState('');
+  const [completeLateReason, setCompleteLateReason] = useState('');
   const [materialModalOpen, setMaterialModalOpen] = useState(false);
   const [inventoryItems, setInventoryItems] = useState<any[]>([]);
   const [inventorySearch, setInventorySearch] = useState('');
   const [inventoryLoading, setInventoryLoading] = useState(false);
   const [materialForm, setMaterialForm] = useState<Record<number, { qty: number; needReturn: boolean; oldDesc: string; oldSerial: string; serials: string }>>({});
   const [materialSaving, setMaterialSaving] = useState(false);
-  // Закрытие заявки: описание работ + причина просрочки
-  const [completeModalOpen, setCompleteModalOpen] = useState(false);
-  const [completeNotes, setCompleteNotes] = useState('');
-  const [completeLateReason, setCompleteLateReason] = useState('');
   // Объединение заявок
   const [linkModalOpen, setLinkModalOpen] = useState(false);
   const [linkSearchText, setLinkSearchText] = useState('');
@@ -121,6 +130,26 @@ const OrdersDetailPage: React.FC = () => {
     }
   };
 
+  // Загрузка фото подписанного акта выполненных работ
+  const [uploadingAct, setUploadingAct] = useState(false);
+  const handleUploadAct = async (file: File) => {
+    if (!order) return;
+    setUploadingAct(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('order_id', String(order.id));
+      fd.append('file_type', 'act');
+      await api.post('/order-media/upload/', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
+      message.success('Фото акта загружено');
+      fetchOrder();
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || 'Не удалось загрузить акт');
+    } finally {
+      setUploadingAct(false);
+    }
+  };
+
   const handleStatusChange = async (newStatus: string, notes?: string, extra?: Record<string, any>) => {
     if (!order) return;
     setUpdating(true);
@@ -136,6 +165,80 @@ const OrdersDetailPage: React.FC = () => {
       message.error(error?.response?.data?.error || 'Ошибка изменения статуса');
     } finally {
       setUpdating(false);
+    }
+  };
+
+  const openControlModal = () => {
+    setControlReason('');
+    setControllerId(user?.id ?? null);
+    setControlModalOpen(true);
+  };
+
+  const handleSetControl = async () => {
+    if (!order) return;
+    if (!controlReason.trim()) {
+      message.warning('Укажите, что контролируем');
+      return;
+    }
+    setControlSaving(true);
+    try {
+      const res = await api.post(`/orders/${order.id}/set_control/`, {
+        reason: controlReason.trim(),
+        controller_id: controllerId || undefined,
+      });
+      setOrder(res.data);
+      setControlModalOpen(false);
+      message.success('Заявка поставлена на контроль');
+    } catch (error: any) {
+      message.error(error?.response?.data?.error || 'Ошибка постановки на контроль');
+    } finally {
+      setControlSaving(false);
+    }
+  };
+
+  const handleRemoveControl = async () => {
+    if (!order) return;
+    setUpdating(true);
+    try {
+      const res = await api.post(`/orders/${order.id}/remove_control/`, {});
+      setOrder(res.data);
+      message.success('Заявка снята с контроля');
+    } catch (error: any) {
+      message.error(error?.response?.data?.error || 'Ошибка');
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  const openPostponeModal = () => {
+    setPostponeDate(order?.scheduled_at || null);
+    setPostponeReason('');
+    setPostponeModalOpen(true);
+  };
+
+  const handlePostpone = async () => {
+    if (!order) return;
+    if (!postponeDate) {
+      message.warning('Выберите новую дату');
+      return;
+    }
+    if (!postponeReason.trim()) {
+      message.warning('Укажите причину переноса');
+      return;
+    }
+    setPostponeSaving(true);
+    try {
+      const res = await api.post(`/orders/${order.id}/postpone/`, {
+        scheduled_at: postponeDate,
+        reason: postponeReason.trim(),
+      });
+      setOrder(res.data);
+      setPostponeModalOpen(false);
+      message.success('Заявка перенесена');
+    } catch (error: any) {
+      message.error(error?.response?.data?.error || 'Ошибка переноса');
+    } finally {
+      setPostponeSaving(false);
     }
   };
 
@@ -623,6 +726,102 @@ const OrdersDetailPage: React.FC = () => {
 
       <Divider />
 
+      {order.is_on_control && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message={`🟡 Заявка на контроле${order.controller_name ? ` — контролирует ${order.controller_name}` : ''}`}
+          description={(
+            <div>
+              <div style={{ whiteSpace: 'pre-wrap' }}>{order.control_reason || '—'}</div>
+              <div style={{ fontSize: 12, color: '#8c6d1f', marginTop: 4 }}>
+                Поставил: {order.control_by_name || '—'}
+                {order.control_at ? `, ${dayjs(order.control_at).format('DD.MM.YYYY HH:mm')}` : ''}
+              </div>
+            </div>
+          )}
+          action={(
+            <Button size="small" onClick={handleRemoveControl} loading={updating}>
+              Снять с контроля
+            </Button>
+          )}
+        />
+      )}
+
+      {order.postpone_reason && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message={`📅 Перенесена на ${order.scheduled_at ? dayjs(order.scheduled_at).format('DD.MM.YYYY HH:mm') : '—'}`}
+          description={
+            `Причина: ${order.postpone_reason}` +
+            (order.postponed_by_name ? ` (${order.postponed_by_name})` : '')
+          }
+        />
+      )}
+
+      {/* ── Документы: договор и акт выполненных работ ── */}
+      {order.contract_required && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message="📝 Нужно заключить договор"
+          description={
+            <div style={{ whiteSpace: 'pre-wrap' }}>
+              {order.contract_note || 'Комментарий по договору не указан'}
+            </div>
+          }
+        />
+      )}
+
+      {order.act_required && (
+        <Alert
+          type={order.has_act ? 'success' : 'warning'}
+          showIcon
+          style={{ marginBottom: 16 }}
+          message={order.has_act
+            ? '📄 Акт выполненных работ загружен'
+            : '📄 Нужно подписать акт выполненных работ'}
+          description={(
+            <div>
+              {!order.has_act && (
+                <div style={{ marginBottom: 8 }}>
+                  Мастер должен загрузить фото подписанного акта — без этого заявку нельзя закрыть.
+                </div>
+              )}
+              {((order as any).act_media || []).length > 0 && (
+                <Space wrap>
+                  {((order as any).act_media || []).map((m: any) => (
+                    <div key={m.id} style={{ textAlign: 'center' }}>
+                      <Image src={m.file} width={110} style={{ borderRadius: 6, border: '1px solid #eee' }} />
+                      <div style={{ fontSize: 11, color: '#888' }}>
+                        {m.uploaded_at ? dayjs(m.uploaded_at).format('DD.MM.YYYY HH:mm') : ''}
+                      </div>
+                    </div>
+                  ))}
+                </Space>
+              )}
+              {canEditOrder && (
+                <div style={{ marginTop: 8 }}>
+                  <Upload
+                    accept="image/*"
+                    showUploadList={false}
+                    beforeUpload={(file) => { handleUploadAct(file as File); return false; }}
+                  >
+                    <Button size="small" loading={uploadingAct}>
+                      {order.has_act ? 'Загрузить ещё' : 'Загрузить фото акта'}
+                    </Button>
+                  </Upload>
+                </div>
+              )}
+            </div>
+          )}
+        />
+      )}
+
       <Descriptions title="Информация о заявке" column={2} size="small">
         <Descriptions.Item label="Номер">{order.number}</Descriptions.Item>
         <Descriptions.Item label="Клиент">
@@ -634,6 +833,26 @@ const OrdersDetailPage: React.FC = () => {
         </Descriptions.Item>
         <Descriptions.Item label="Телефон клиента">{order.client_info?.phone || '-'}</Descriptions.Item>
         <Descriptions.Item label="Адрес">{order.address}</Descriptions.Item>
+        {order.entrance_info && (
+          <>
+            <Descriptions.Item label="🚪 Подъезд">
+              <a
+                onClick={() => navigate(`/entrances/${order.entrance_info!.id}`)}
+                style={{ cursor: 'pointer', textDecoration: 'underline', color: '#1677ff' }}
+              >
+                №{order.entrance_info.number}
+              </a>
+              {order.entrance_info.management_company
+                ? <Tag style={{ marginLeft: 8 }}>{order.entrance_info.management_company}</Tag>
+                : null}
+            </Descriptions.Item>
+            <Descriptions.Item label="Старший по подъезду">
+              {order.entrance_info.contact_name || order.entrance_info.contact_phone
+                ? `${order.entrance_info.contact_name || '—'}${order.entrance_info.contact_phone ? `, ${order.entrance_info.contact_phone}` : ''}`
+                : '—'}
+            </Descriptions.Item>
+          </>
+        )}
         {/* Умный домофон: IP и коды */}
         {(order.entrance_ip || order.entrance_access_code || order.entrance_programming_code) && (
           <>
@@ -676,6 +895,28 @@ const OrdersDetailPage: React.FC = () => {
           </Space>
         </Descriptions.Item>
         <Descriptions.Item label="Описание">{order.description}</Descriptions.Item>
+        <Descriptions.Item label="Источник заявки">
+          {(() => {
+            const src = (order as any).order_source;
+            const label = (order as any).order_source_display || '—';
+            const color = src === 'uk' ? 'purple' : src === 'entrance' ? 'orange' : 'blue';
+            const icon = src === 'uk' ? '🏢' : src === 'entrance' ? '🚪' : '🏠';
+            return <Tag color={color}>{icon} {label}</Tag>;
+          })()}
+        </Descriptions.Item>
+        {order.contract_required && (
+          <Descriptions.Item label="Договор" span={2}>
+            <Tag color="blue">Заключить договор</Tag>
+            {order.contract_note ? <span style={{ marginLeft: 8 }}>{order.contract_note}</span> : null}
+          </Descriptions.Item>
+        )}
+        {order.act_required && (
+          <Descriptions.Item label="Акт вып. работ" span={2}>
+            {order.has_act
+              ? <Tag color="green">Загружен ({((order as any).act_media || []).length})</Tag>
+              : <Tag color="red">Не загружен</Tag>}
+          </Descriptions.Item>
+        )}
         {order.cost != null && <Descriptions.Item label="Стоимость">{order.cost} ₽</Descriptions.Item>}
         {order.payment_type && <Descriptions.Item label="Тип оплаты">{order.payment_type_display}</Descriptions.Item>}
         {order.photo_report_required && <Descriptions.Item label="Фотоотчёт"><Tag color="orange">Требуется</Tag></Descriptions.Item>}
@@ -1411,13 +1652,13 @@ const OrdersDetailPage: React.FC = () => {
           <Button type="primary" icon={<PoweroffOutlined />} onClick={handleStart} loading={updating}>
             Продолжить
           </Button>
-        )}        {order.status === 'need_help' && (
+        )}
+        {order.status === 'need_help' && (
           <Button type="primary" icon={<PoweroffOutlined />} onClick={handleStart} loading={updating}>
             Продолжить
           </Button>
         )}
-        {/* Сотрудник с правом редактирования (диспетчер, начальник службы и др.)
-            может закрыть заявку из любого активного статуса */}
+        {/* Сотрудник с правом редактирования может закрыть заявку из любого активного статуса */}
         {canEditOrder && !['in_progress', 'completed', 'confirmed', 'cancelled'].includes(order.status) && (
           <Button type="primary" icon={<CheckOutlined />} onClick={handleComplete} loading={updating}>
             Завершить заявку
@@ -1450,6 +1691,17 @@ const OrdersDetailPage: React.FC = () => {
             Отменить
           </Button>
         )}
+        {isStaff && !order.is_on_control && !['confirmed', 'cancelled'].includes(order.status) && (
+          <Button onClick={openControlModal} loading={updating}>
+            🟡 Поставить на контроль
+          </Button>
+        )}
+        {!['completed', 'confirmed', 'cancelled'].includes(order.status)
+          && (isStaff || order.master?.user?.id === user?.id) && (
+            <Button icon={<CalendarOutlined />} onClick={openPostponeModal} loading={updating}>
+              Перенести на другую дату
+            </Button>
+          )}
         {!['completed', 'confirmed'].includes(order.status) && canEditOrder && (
           <Button onClick={() => navigate(`/orders/${order.id}/edit`)}>
             <EditOutlined /> Редактировать
@@ -1668,6 +1920,93 @@ const OrdersDetailPage: React.FC = () => {
             </div>
           ))}
         </div>
+      </Modal>
+
+      <Modal
+        title="🟡 Поставить заявку на контроль"
+        open={controlModalOpen}
+        onOk={handleSetControl}
+        onCancel={() => setControlModalOpen(false)}
+        confirmLoading={controlSaving}
+        okText="Поставить на контроль"
+        cancelText="Отмена"
+        width={520}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+          <div>
+            <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
+              Что контролируем (причина)
+            </Text>
+            <Input.TextArea
+              rows={3}
+              value={controlReason}
+              onChange={(e) => setControlReason(e.target.value)}
+              placeholder="Например: ждём документы от клиента / не поступила оплата / ожидаем согласование УК"
+            />
+          </div>
+          <div>
+            <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
+              Кто контролирует
+            </Text>
+            <Select
+              style={{ width: '100%' }}
+              showSearch
+              optionFilterProp="label"
+              placeholder="Выберите сотрудника"
+              value={controllerId ?? undefined}
+              onChange={(v) => setControllerId(v)}
+              options={allUsers
+                .filter((u: any) => u.user?.id)
+                .map((u: any) => ({
+                  value: u.user.id,
+                  label: `${u.user.first_name || ''} ${u.user.last_name || ''} (${u.user.username}) — ${u.role || ''}`.trim(),
+                }))}
+            />
+          </div>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            Пока заявка на контроле, напоминания о нарушении регламентного срока по ней не отправляются.
+          </Text>
+        </Space>
+      </Modal>
+
+      <Modal
+        title="📅 Перенести заявку на другую дату"
+        open={postponeModalOpen}
+        onOk={handlePostpone}
+        onCancel={() => setPostponeModalOpen(false)}
+        confirmLoading={postponeSaving}
+        okText="Перенести"
+        cancelText="Отмена"
+        width={520}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+          <div>
+            <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
+              Новая дата и время
+            </Text>
+            <DatePicker
+              showTime={{ format: 'HH:mm' }}
+              format="DD.MM.YYYY HH:mm"
+              style={{ width: '100%' }}
+              value={postponeDate ? dayjs(postponeDate) : null}
+              onChange={(d) => setPostponeDate(d ? d.toISOString() : null)}
+            />
+          </div>
+          <div>
+            <Text type="secondary" style={{ display: 'block', marginBottom: 4 }}>
+              Причина переноса (обязательно)
+            </Text>
+            <Input.TextArea
+              rows={3}
+              value={postponeReason}
+              onChange={(e) => setPostponeReason(e.target.value)}
+              placeholder="Например: клиент не дома, согласовали другую дату / не привезли оборудование"
+            />
+          </div>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            Причина сохранится в истории заявки.
+          </Text>
+        </Space>
       </Modal>
     </Card>
   );

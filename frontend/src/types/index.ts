@@ -48,6 +48,11 @@ export interface Client {
   source: 'manual' | 'excel_import' | 'erc';
   /** ID дома (адресная структура) */
   building?: number | null;
+  building_notes?: string | null;
+  building_equipment?: string | null;
+  building_address?: string | null;
+  entrance_programming_code?: string | null;
+  entrance_access_code?: string | null;
   is_legal?: boolean;
   legal_type?: string;
   inn?: string;
@@ -192,11 +197,40 @@ export interface Order {
   estimates?: EstimateInfo[];
   management_company_id?: number | null;
   management_company_name?: string | null;
+  building_entrance_id?: number | null;
+  entrance_info?: {
+    id: number;
+    number: number;
+    building: number;
+    address: string;
+    apartment_from?: number;
+    apartment_to?: number;
+    ip_address?: string;
+    access_code?: string;
+    programming_code?: string;
+    contact_name?: string;
+    contact_phone?: string;
+    contact_role?: string;
+    management_company?: string;
+  } | null;
   is_problem?: boolean;
   problem_reason?: string;
   problem_at?: string | null;
   problem_by?: number | null;
   problem_by_name?: string;
+  // Контроль заявки (ждём документы, оплату и т.п.)
+  is_on_control?: boolean;
+  control_reason?: string;
+  control_at?: string | null;
+  control_by?: number | null;
+  control_by_name?: string;
+  controller?: number | null;
+  controller_name?: string;
+  // Перенос на другую дату
+  postpone_reason?: string;
+  postponed_at?: string | null;
+  postponed_by?: number | null;
+  postponed_by_name?: string;
   // Регламентные сроки (SLA)
   created_by?: number | null;
   created_by_name?: string;
@@ -204,8 +238,6 @@ export interface Order {
   sla_state?: 'ok' | 'warning' | 'overdue' | 'done' | 'done_late' | 'cancelled' | 'none';
   sla_left_hours?: number | null;
   sla_hours?: number;
-  /** Причина просрочки, указанная при закрытии */
-  late_reason?: string | null;
 }
 
 export interface EstimateInfo {
@@ -359,6 +391,9 @@ export interface OrderFormValues {
   cost?: number;
   payment_type?: 'cash' | 'cashless';
   photo_report_required?: boolean;
+  contract_required?: boolean;
+  contract_note?: string;
+  act_required?: boolean;
   deadline?: string;
   scheduled_at?: string;
 }

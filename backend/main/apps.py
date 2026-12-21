@@ -20,7 +20,9 @@ def _start_sla_reminder_loop():
     import time
 
     def loop():
-        from main.sla_notifications import send_escalations, send_sla_reminders
+        from main.sla_notifications import (
+            send_control_reminders, send_escalations, send_sla_reminders,
+        )
 
         time.sleep(45)  # даём приложению подняться после рестарта
         while True:
@@ -33,6 +35,10 @@ def _start_sla_reminder_loop():
                 if esc['escalated']:
                     print(f'[SLA] Эскалаций: {esc["escalated"]} '
                           f'(получателей: {esc["recipients"]})')
+                ctrl = send_control_reminders()
+                if ctrl['sent']:
+                    print(f'[Контроль] Напоминаний: {ctrl["sent"]} '
+                          f'(получателей: {ctrl["recipients"]})')
             except Exception as e:
                 print('[SLA] Ошибка напоминаний:', e)
             time.sleep(300)

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   Typography, Card, Descriptions, Tag, Space, Button, Divider, Table, List,
-  message, Spin, Modal, Form, Input, InputNumber, Select, Popconfirm, Tabs, Alert,
+  message, Spin, Modal, Form, Input, InputNumber, Select, Popconfirm, Tabs, Alert, Image, Checkbox,
 } from 'antd';
 import {
   ArrowLeftOutlined, PlusOutlined, EditOutlined, DeleteOutlined,
@@ -34,6 +34,7 @@ const CompanyDetailPage: React.FC = () => {
   const [allBuildings, setAllBuildings] = useState<any[]>([]);
   const [tariffs, setTariffs] = useState<any[]>([]);
   const [estimates, setEstimates] = useState<any[]>([]);
+  const [acts, setActs] = useState<any[]>([]);
 
   // Модалки
   const [editOpen, setEditOpen] = useState(false);
@@ -50,7 +51,7 @@ const CompanyDetailPage: React.FC = () => {
   const fetchAll = async () => {
     setLoading(true);
     try {
-      const [cRes, bRes, oRes, ctRes, cmRes, pRes, abRes, tRes, estRes] = await Promise.all([
+      const [cRes, bRes, oRes, ctRes, cmRes, pRes, abRes, tRes, estRes, actRes] = await Promise.all([
         api.get(`/management-companies/${id}/`),
         api.get(`/management-companies/${id}/buildings/`),
         api.get(`/management-companies/${id}/orders/`),
@@ -60,6 +61,7 @@ const CompanyDetailPage: React.FC = () => {
         api.get('/buildings/'),
         api.get('/tariffs/'),
         api.get(`/management-companies/${id}/estimates_list/`),
+        api.get(`/management-companies/${id}/acts/`),
       ]);
       setCompany(cRes.data);
       setBuildings(bRes.data || []);
@@ -68,6 +70,7 @@ const CompanyDetailPage: React.FC = () => {
       setComments(cmRes.data || []);
       setPayments(pRes.data || []);
       setEstimates(estRes.data || []);
+      setActs(actRes.data || []);
       setAllBuildings(abRes.data.results || abRes.data || []);
       setTariffs(tRes.data.results || tRes.data || []);
     } catch { message.error('Ошибка загрузки'); navigate('/management-companies'); }
@@ -144,6 +147,9 @@ const CompanyDetailPage: React.FC = () => {
         region_id: v.region_id || undefined,
         address: v.address || company.short_name || company.name,
         management_company_id: company.id,
+        contract_required: v.contract_required ?? false,
+        contract_note: v.contract_required ? (v.contract_note || '') : '',
+        act_required: v.act_required ?? false,
       };
       if (v.building_id) payload.building_id = v.building_id;
       const res = await api.post('/orders/', payload);
@@ -270,6 +276,31 @@ const CompanyDetailPage: React.FC = () => {
               { title: 'Мастер', dataIndex: 'master_name', width: 160 },
               { title: 'Дата', dataIndex: 'created_at', width: 120, render: (d: string) => dayjs(d).format('DD.MM.YYYY') },
             ]} locale={{ emptyText: 'Заявок нет' }} />
+        },
+
+        // ═══ Акты выполненных работ (хранилище документов УК) ═══
+        {
+          key: 'acts', label: `📄 Акты (${acts.length})`,
+          children: acts.length === 0
+            ? <Alert type="info" showIcon message="Актов пока нет"
+                description="Фото подписанных актов попадают сюда автоматически после закрытия заявки, если в ней было указано «Подписать акт выполненных работ»." />
+            : <Table dataSource={acts} rowKey="id" size="small" pagination={{ pageSize: 20 }}
+                columns={[
+                  { title: 'Заявка', dataIndex: 'order_number', width: 150,
+                    render: (n: string, r: any) => <Link to={`/orders/${r.order_id}`}>#{n}</Link> },
+                  { title: 'Акт', key: 'file', width: 110,
+                    render: (_: any, r: any) => r.file
+                      ? <Image src={r.file} width={80} style={{ borderRadius: 6, border: '1px solid #eee' }} />
+                      : '—' },
+                  { title: 'Адрес', dataIndex: 'address', ellipsis: true },
+                  { title: 'Мастер', dataIndex: 'master_name', width: 160, render: (v: string) => v || '—' },
+                  { title: 'Загружен', dataIndex: 'uploaded_at', width: 140,
+                    render: (d: string) => d ? dayjs(d).format('DD.MM.YYYY HH:mm') : '—' },
+                  { title: '', key: 'dl', width: 120,
+                    render: (_: any, r: any) => r.file
+                      ? <Button size="small" href={r.file} target="_blank">Открыть</Button>
+                      : null },
+                ]} locale={{ emptyText: 'Актов нет' }} />
         },
 
         // ═══ Сметы ═══
@@ -461,6 +492,21 @@ const CompanyDetailPage: React.FC = () => {
               { label: '🟠 Высокий', value: 'high' },
               { label: '🔴 Срочный', value: 'urgent' },
             ]} />
+          </Form.Item>
+          <Form.Item name="contract_required" valuePropName="checked" style={{ marginBottom: 8 }}>
+            <Checkbox>Заключить договор</Checkbox>
+          </Form.Item>
+          <Form.Item noStyle shouldUpdate={(p, c) => p.contract_required !== c.contract_required}>
+            {({ getFieldValue }) => getFieldValue('contract_required') ? (
+              <Form.Item name="contract_note" label="Комментарий по договору (мастер увидит в заявке)"
+                rules={[{ required: true, message: 'Укажите, что нужно сделать по договору' }]}>
+                <Input.TextArea rows={2} />
+              </Form.Item>
+            ) : null}
+          </Form.Item>
+          <Form.Item name="act_required" valuePropName="checked"
+            extra="Мастер загрузит фото подписанного акта, акт попадёт в карточку этой УК">
+            <Checkbox>Подписать акт выполненных работ</Checkbox>
           </Form.Item>
           <Button type="primary" htmlType="submit" block loading={orderCreating}>
             Создать заявку

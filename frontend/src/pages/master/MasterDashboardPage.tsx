@@ -8,6 +8,7 @@ import {
 } from '@ant-design/icons';
 import { useAuth } from '../../contexts/AuthContext';
 import api from '../../services/api';
+import { fetchAllOrders } from '../../utils/orders';
 import type { Order } from '../../types';
 
 const { Title, Text } = Typography;
@@ -30,9 +31,9 @@ const MasterDashboardPage: React.FC = () => {
   const fetchOrders = async () => {
     setLoading(true);
     try {
-      const response = await api.get('/orders/');
-      setOrders(response.data.results || response.data);
-      calculateStats(response.data.results || response.data);
+      const { orders: all } = await fetchAllOrders();
+      setOrders(all);
+      calculateStats(all);
     } catch (error) {
       console.error('Ошибка загрузки заявок:', error);
     } finally {

@@ -44,12 +44,15 @@ const ClientsPage: React.FC = () => {
   const [filterMcId, setFilterMcId] = useState<string>('');
   const [filterPersonalAccount, setFilterPersonalAccount] = useState<string>('');
   const [filterNoBuilding, setFilterNoBuilding] = useState<boolean>(false);
+  const [filterCity, setFilterCity] = useState<string>('');
+  const [settlements, setSettlements] = useState<{ value: string; label: string; count: number }[]>([]);
 
   useEffect(() => {
     if (isAuthenticated) {
       fetchClients(page, pageSize);
       fetchRegions();
       fetchManagementCompanies();
+      fetchSettlements();
     }
   }, [isAuthenticated]);
 
@@ -65,6 +68,7 @@ const ClientsPage: React.FC = () => {
     }
     if (ordering) params.ordering = ordering;
     if (filterSource) params.source = filterSource;
+    if (filterCity) params.city = filterCity;
     if (filterRegionId) params.region_id = filterRegionId;
     if (filterMcId) params.management_company_id = filterMcId;
     if (filterPersonalAccount) params.personal_account = filterPersonalAccount;
@@ -104,6 +108,15 @@ const ClientsPage: React.FC = () => {
     }
   };
 
+  const fetchSettlements = async () => {
+    try {
+      const response = await api.get('/clients/settlements/');
+      setSettlements(response.data || []);
+    } catch (error) {
+      console.error('Ошибка загрузки населённых пунктов:', error);
+    }
+  };
+
   const handleTableChange = (pagination: TablePaginationConfig, _filters: any, sorter: SorterResult<Client> | SorterResult<Client>[]) => {
     const newPage = pagination.current || 1;
     const newSize = pagination.pageSize || 50;
@@ -133,7 +146,7 @@ const ClientsPage: React.FC = () => {
     if (!value || value.length < 2) { setSearchOptions([]); return; }
     setSearching(true);
     try {
-      const streetRes = await api.get('/clients/street_autocomplete/', { params: { q: value } })
+      const streetRes = await api.get('/clients/street_autocomplete/', { params: { q: value, city: filterCity || undefined } })
         .then(r => r.data || []).catch(() => []);
       const opts = streetRes.map((s: any) => ({
         value: s.street || s.label,
@@ -142,6 +155,29 @@ const ClientsPage: React.FC = () => {
       setSearchOptions(opts);
     } catch { setSearchOptions([]); }
     finally { setSearching(false); }
+  };
+
+  // Загрузка домов: по улице или по населённому пункту (деревни без улиц)
+  const loadHouses = (street: string, city: string) => {
+    if (!street && !city) { setHouseOptions([]); return; }
+    setHouseSearching(true);
+    api.get('/clients/house_autocomplete/', {
+      params: { street: street || undefined, city: city || undefined },
+    })
+      .then(r => {
+        const opts = (r.data || []).map((h: any) => ({
+          value: h.label,
+          label: `🏡 ${h.label}` + (h.sub && !street ? ` (${h.sub})` : ''),
+          buildingId: h.id,
+        }));
+        setHouseOptions(opts);
+        if (opts.length === 0 && street) {
+          // Если домов нет — ищем сразу по улице
+          doSearch(street, '', '');
+        }
+      })
+      .catch(() => setHouseOptions([]))
+      .finally(() => setHouseSearching(false));
   };
 
   // При выборе улицы — подгружаем дома
@@ -153,23 +189,7 @@ const ClientsPage: React.FC = () => {
     setSelectedFlat('');
     setHouseOptions([]);
     setFlatOptions([]);
-    // Загружаем дома для этой улицы
-    setHouseSearching(true);
-    api.get('/clients/house_autocomplete/', { params: { street: value } })
-      .then(r => {
-        const opts = (r.data || []).map((h: any) => ({
-          value: h.label,
-          label: `🏡 ${h.label}`,
-          buildingId: h.id,
-        }));
-        setHouseOptions(opts);
-        if (opts.length === 0) {
-          // Если домов нет — ищем сразу по улице
-          doSearch(value, '', '');
-        }
-      })
-      .catch(() => { setHouseOptions([]); })
-      .finally(() => setHouseSearching(false));
+    loadHouses(value, filterCity);
   };
 
   // При выборе дома — подгружаем квартиры
@@ -237,10 +257,8 @@ const ClientsPage: React.FC = () => {
     setFlatOptions([]);
     
     // Формируем текст для отображения в поле поиска
-    let q = street;
-    if (house) q += `, ${house}`;
-    if (flat) q += `, кв. ${flat}`;
-    setSearchText(q);
+    const parts = [street, house ? `д. ${house}` : '', flat ? `кв. ${flat}` : ''].filter(Boolean);
+    setSearchText(parts.join(', '));
 
     setLoading(true);
     const params = buildParams(1, pageSize);
@@ -279,6 +297,7 @@ const ClientsPage: React.FC = () => {
     setFilterMcId('');
     setFilterPersonalAccount('');
     setFilterNoBuilding(false);
+    setFilterCity('');
     setPage(1);
     setOrdering('');
     const params = { page: 1, page_size: pageSize };
@@ -378,6 +397,33 @@ const ClientsPage: React.FC = () => {
 
       {/* Фильтры */}
       <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
+        <Col xs={24} md={4}>
+          <Select
+            style={{ width: '100%' }}
+            placeholder="📍 Населённый пункт"
+            allowClear
+            showSearch
+            value={filterCity || undefined}
+            onChange={(v) => {
+              setFilterCity(v || '');
+              setSearchText('');
+              setSelectedStreet('');
+              setSelectedHouse('');
+              setSelectedBuildingId(null);
+              setSelectedFlat('');
+              setSearchOptions([]);
+              setHouseOptions([]);
+              setFlatOptions([]);
+              // для деревень без улиц сразу показываем дома
+              if (v) loadHouses('', v);
+            }}
+            filterOption={(input, option) => (option?.label as string || '').toLowerCase().includes(input.toLowerCase())}
+            options={settlements.map((s) => ({
+              value: s.value,
+              label: s.count ? `${s.label} (${s.count})` : s.label,
+            }))}
+          />
+        </Col>
         <Col xs={24} md={5}>
           <AutoComplete
             style={{ width: '100%' }}
@@ -395,23 +441,27 @@ const ClientsPage: React.FC = () => {
             />
           </AutoComplete>
         </Col>
-        <Col xs={12} md={3}>
+        <Col xs={12} md={2}>
           <Select
             showSearch
             style={{ width: '100%' }}
             value={selectedHouse || undefined}
-            placeholder={selectedStreet ? (houseSearching ? 'Загрузка...' : '🏡 Выберите дом') : 'Сначала улицу'}
-            disabled={!selectedStreet || houseSearching}
+            placeholder={
+              houseSearching ? 'Загрузка...'
+                : selectedStreet ? '🏡 Выберите дом'
+                  : filterCity ? '🏡 Дом (без улицы)' : 'Сначала город/улицу'
+            }
+            disabled={(!selectedStreet && !filterCity) || houseSearching}
             loading={houseSearching}
             filterOption={(input, option) => (option?.label as string || '').toLowerCase().includes(input.toLowerCase())}
             onSelect={handleHouseSelect}
-            onClear={() => { setSelectedHouse(''); setSelectedBuildingId(null); setSelectedFlat(''); setFlatOptions([]); if (selectedStreet) doSearch(selectedStreet, '', ''); }}
+            onClear={() => { setSelectedHouse(''); setSelectedBuildingId(null); setSelectedFlat(''); setFlatOptions([]); if (selectedStreet) doSearch(selectedStreet, '', ''); else loadHouses('', filterCity); }}
             allowClear
             options={houseOptions}
             notFoundContent={houseSearching ? 'Загрузка...' : 'Нет домов'}
           />
         </Col>
-        <Col xs={12} md={3}>
+        <Col xs={12} md={2}>
           <AutoComplete
             style={{ width: '100%' }}
             value={selectedFlat}
@@ -430,7 +480,7 @@ const ClientsPage: React.FC = () => {
             />
           </AutoComplete>
         </Col>
-        <Col xs={12} md={4}>
+        <Col xs={12} md={3}>
           <Select
             style={{ width: '100%' }}
             placeholder="🏛️ Район"
@@ -442,7 +492,7 @@ const ClientsPage: React.FC = () => {
             options={regions.map((r: any) => ({ value: String(r.id), label: r.name }))}
           />
         </Col>
-        <Col xs={12} md={4}>
+        <Col xs={12} md={3}>
           <Select
             style={{ width: '100%' }}
             placeholder="🏢 УК / ТСЖ"

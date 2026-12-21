@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Form, Input, Button, Select, Typography, Card, message, Divider, Row, Col, Radio, Modal, Tag, Space, Checkbox } from 'antd';
+import { Form, Input, Button, Select, Typography, Card, message, Divider, Row, Col, Radio, Modal, Tag, Space, Checkbox, Alert } from 'antd';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../../services/api';
 import AddressSuggest from '../../components/AddressSuggest';
@@ -38,7 +38,9 @@ const OrdersCreatePage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const preselectedClientId = searchParams.get('client_id');
+  const entranceId = searchParams.get('entrance_id');
   const [loading, setLoading] = useState(false);
+  const [entranceInfo, setEntranceInfo] = useState<any | null>(null);
   const [regions, setRegions] = useState([]);
   const [clientOptions, setClientOptions] = useState<{ value: number; label: string; client: any }[]>([]);
   const [users, setUsers] = useState([]);
@@ -47,6 +49,7 @@ const OrdersCreatePage: React.FC = () => {
   const [clientType, setClientType] = useState<'individual' | 'legal'>('individual');
   const [creatingClient, setCreatingClient] = useState(false);
   const [clientSearching, setClientSearching] = useState(false);
+  const [clientBuilding, setClientBuilding] = useState<any | null>(null);
   // Похожие заявки (предложение объединить)
   const [similarOrders, setSimilarOrders] = useState<any[]>([]);
   const [similarModalOpen, setSimilarModalOpen] = useState(false);
@@ -61,7 +64,31 @@ const OrdersCreatePage: React.FC = () => {
     if (preselectedClientId) {
       loadPreselectedClient();
     }
+    // Если пришли из карточки подъезда — заявка от подъезда
+    if (entranceId) {
+      loadEntrance();
+    }
   }, []);
+
+  const loadEntrance = async () => {
+    try {
+      const res = await api.get(`/entrances/${entranceId}/`);
+      const e = res.data;
+      setEntranceInfo(e);
+      const bRes = await api.get(`/buildings/${e.building}/`).catch(() => null);
+      const b = bRes?.data;
+      form.setFieldsValue({
+        city: b?.city || '',
+        street_name: b?.street_name || '',
+        house_number: b?.house_number || '',
+        building_number: b?.building_number || '',
+        entrance: String(e.number || ''),
+        region_id: b?.region?.id || b?.region_id || undefined,
+      });
+    } catch (err) {
+      message.error('Не удалось загрузить подъезд');
+    }
+  };
 
   const loadPreselectedClient = async () => {
     try {
@@ -71,6 +98,7 @@ const OrdersCreatePage: React.FC = () => {
       form.setFieldsValue({ client_id: c.id });
       // Заполняем адрес из клиента
       form.setFieldsValue({ client_address: c.address, client_phone: c.phone });
+      setClientBuilding(c);
     } catch (e) {}
   };
 
@@ -148,6 +176,7 @@ const OrdersCreatePage: React.FC = () => {
         const d = found.dadata;
         form.setFieldsValue({ client_id: undefined });
         setClientMode('new');
+        setClientBuilding(null);
         setTimeout(() => {
           form.setFieldsValue({
             new_client_address: d.unrestricted_value || d.value,
@@ -167,6 +196,8 @@ const OrdersCreatePage: React.FC = () => {
         client_phone: c.phone,
         management_company: c.management_company || '',
       });
+      // Подгружаем карточку клиента, чтобы показать комментарий дома
+      api.get(`/clients/${c.id}/`).then(r => setClientBuilding(r.data)).catch(() => setClientBuilding(null));
     }
   };
 
@@ -186,7 +217,7 @@ const OrdersCreatePage: React.FC = () => {
     try {
       let clientId = values.client_id;
 
-      if (clientMode === 'new') {
+      if (clientMode === 'new' && !entranceId) {
         setCreatingClient(true);
         const clientPayload: any = {
           full_name: values.new_client_name,
@@ -209,7 +240,8 @@ const OrdersCreatePage: React.FC = () => {
       }
 
       const orderPayload: any = {
-        client_id: clientId,
+        client_id: entranceId ? undefined : clientId,
+        building_entrance_id: entranceId ? Number(entranceId) : undefined,
         region_id: values.region_id,
         order_type: values.order_type,
         description: values.description,
@@ -224,6 +256,9 @@ const OrdersCreatePage: React.FC = () => {
         payment_type: values.payment_type || undefined,
         is_warranty: values.is_warranty ?? false,
         photo_report_required: values.photo_report_required ?? false,
+        contract_required: values.contract_required ?? false,
+        contract_note: values.contract_required ? (values.contract_note || '') : '',
+        act_required: values.act_required ?? false,
         helper_ids: values.helper_ids || [],
         scheduled_at: values.scheduled_at || undefined,
         deadline: values.deadline || undefined,
@@ -293,6 +328,35 @@ const OrdersCreatePage: React.FC = () => {
       <Form form={form} layout="vertical" onFinish={onFinish} style={{ maxWidth: 700 }}
         initialValues={{ priority: 'medium' }}>
 
+        {entranceId && (
+          <Card
+            size="small"
+            style={{ marginBottom: 16, borderColor: '#1677ff' }}
+            title={`🚪 Заявка от подъезда №${entranceInfo?.number ?? '…'}`}
+          >
+            <div style={{ fontSize: 13, lineHeight: 1.6 }}>
+              <div><b>Адрес:</b> {entranceInfo?.building_address || '—'}</div>
+              <div>
+                <b>Квартиры:</b> {entranceInfo?.apartment_from || '—'}–{entranceInfo?.apartment_to || '—'}
+              </div>
+              <div><b>Старший/контакт:</b> {entranceInfo?.contact_name || '—'} {entranceInfo?.contact_phone ? `, ${entranceInfo.contact_phone}` : ''}</div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+                {entranceInfo?.programming_code && <Tag color="orange">Код: {entranceInfo.programming_code}</Tag>}
+                {entranceInfo?.access_code && <Tag color="green">Код входа: {entranceInfo.access_code}</Tag>}
+                {entranceInfo?.ip_address && <Tag color="blue">IP: {entranceInfo.ip_address}</Tag>}
+              </div>
+            </div>
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginTop: 12 }}
+              message="Клиент не указывается — заявка от подъезда. Дом, подъезд и УК подставятся автоматически."
+            />
+          </Card>
+        )}
+
+        {!entranceId && (
+          <>
         <Divider>👤 Клиент</Divider>
 
         <Form.Item label="Тип клиента">
@@ -347,9 +411,30 @@ const OrdersCreatePage: React.FC = () => {
         )}
 
         {/* Адрес клиента (автозаполняется при выборе) */}
-        <Form.Item name="client_address" label="Адрес клиента (авто)">
-          <Input placeholder="Заполнится при выборе клиента" readOnly style={{ background: '#f5f5f5' }} />
-        </Form.Item>
+        {!entranceId && (
+          <Form.Item name="client_address" label="Адрес клиента (авто)">
+            <Input placeholder="Заполнится при выборе клиента" readOnly style={{ background: '#f5f5f5' }} />
+          </Form.Item>
+        )}
+        </>
+        )}
+
+        {clientBuilding?.building_notes && (
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginBottom: 16 }}
+            message="🏠 Комментарий к дому"
+            description={(
+              <div style={{ fontSize: 12 }}>
+                <pre style={{ whiteSpace: 'pre-wrap', margin: 0, fontFamily: 'inherit' }}>{clientBuilding.building_notes}</pre>
+                {clientBuilding.building_equipment && <div style={{ marginTop: 6 }}><b>Оборудование:</b> {clientBuilding.building_equipment}</div>}
+                {clientBuilding.entrance_programming_code && <div><b>Код:</b> {clientBuilding.entrance_programming_code}</div>}
+                {clientBuilding.entrance_access_code && <div><b>Код входа:</b> {clientBuilding.entrance_access_code}</div>}
+              </div>
+            )}
+          />
+        )}
 
         <Form.Item name="region_id" label="Район" rules={[{ required: true, message: 'Выберите район' }]}>
           <Select placeholder="Выберите район"
@@ -443,6 +528,34 @@ const OrdersCreatePage: React.FC = () => {
             <Radio.Group><Radio value={true}>Гарантийная</Radio><Radio value={false}>Платная</Radio></Radio.Group>
           </Form.Item></Col>
         </Row>
+
+        <Divider>📄 Документы</Divider>
+
+        <Form.Item name="contract_required" valuePropName="checked" style={{ marginBottom: 8 }}>
+          <Checkbox>Заключить договор</Checkbox>
+        </Form.Item>
+        <Form.Item
+          noStyle
+          shouldUpdate={(prev, cur) => prev.contract_required !== cur.contract_required}
+        >
+          {({ getFieldValue }) => getFieldValue('contract_required') ? (
+            <Form.Item
+              name="contract_note"
+              label="Комментарий по договору (мастер увидит его в заявке)"
+              rules={[{ required: true, message: 'Укажите, что именно нужно сделать по договору' }]}
+            >
+              <Input.TextArea rows={2} placeholder="Например: перезаключить договор №101 на новое лицо, взять паспорт и подпись" />
+            </Form.Item>
+          ) : null}
+        </Form.Item>
+
+        <Form.Item
+          name="act_required"
+          valuePropName="checked"
+          extra="Мастер не сможет закрыть заявку, пока не загрузит фото подписанного акта. Акт автоматически попадёт в карточку УК."
+        >
+          <Checkbox>Подписать акт выполненных работ</Checkbox>
+        </Form.Item>
 
         <Button type="primary" htmlType="submit" loading={loading} block>
           Создать заявку

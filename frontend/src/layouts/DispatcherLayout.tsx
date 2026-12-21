@@ -12,7 +12,7 @@ import {
   BarChartOutlined,
   CheckCircleOutlined, FileExcelOutlined, DollarOutlined,
   FileTextOutlined, BankOutlined, ShopOutlined, BookOutlined,
-  MessageOutlined,
+  MessageOutlined, MergeCellsOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
@@ -78,6 +78,12 @@ const DispatcherLayout: React.FC<DispatcherLayoutProps> = ({ children }) => {
       icon: <HomeOutlined />,
       label: 'Дома',
       perm: 'buildings_view',
+    },
+    {
+      key: '/buildings/duplicates',
+      icon: <MergeCellsOutlined />,
+      label: 'Дубли домов',
+      perm: 'buildings_manage',
     },
     {
       key: '/reports',

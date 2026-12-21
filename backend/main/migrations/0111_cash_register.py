@@ -24,7 +24,7 @@ class Migration(migrations.Migration):
 
     dependencies = [
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
-        ('main', '0101_client_comment'),
+        ('main', '0110_buildingduplicateignore'),
     ]
 
     operations = [

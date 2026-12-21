@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Table, Tag, Button, Space, Typography, Modal, Form, Input, Select, message, Card, Tabs, DatePicker } from 'antd';
+import { Table, Tag, Button, Space, Typography, Modal, Form, Input, Select, message, Card, Tabs, DatePicker, Checkbox } from 'antd';
 import {
   PlusOutlined,
   EditOutlined,
@@ -28,11 +28,16 @@ const OrdersPage: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [form] = Form.useForm();
   const [searchText, setSearchText] = useState('');
+  const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string | undefined>();
   const [masterFilter, setMasterFilter] = useState<number | undefined>();
   const [dateFrom, setDateFrom] = useState<string>('');
   const [dateTo, setDateTo] = useState<string>('');
-  const [activeTab, setActiveTab] = useState<string>('active');  // active | closed | problem
+  const [activeTab, setActiveTab] = useState<string>('active');  // active | closed | problem | control
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(15);
+  const [total, setTotal] = useState(0);
+  const [tabCounts, setTabCounts] = useState<Record<string, number>>({ active: 0, closed: 0, problem: 0, control: 0 });
   // Проблемные заявки
   const [problemModalOpen, setProblemModalOpen] = useState(false);
   const [problemOrder, setProblemOrder] = useState<Order | null>(null);
@@ -46,12 +51,20 @@ const OrdersPage: React.FC = () => {
 
   React.useEffect(() => {
     if (isAuthenticated) {
-      fetchOrders();
       fetchRegions();
       fetchClients();
       fetchMasters();
     }
   }, [isAuthenticated]);
+
+  // Поиск с задержкой, чтобы не дёргать сервер на каждую букву
+  React.useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearchTerm(searchText.trim());
+      setPage(1);
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [searchText]);
 
   const fetchMasters = async () => {
     try {
@@ -60,17 +73,52 @@ const OrdersPage: React.FC = () => {
     } catch (e) { console.error('Ошибка загрузки мастеров:', e); }
   };
 
-  const fetchOrders = async () => {
+  // Соответствие ключей колонок полям сортировки на сервере
+  const ORDERING_MAP: Record<string, string> = {
+    created_at: 'created_at', number: 'number', client: 'client__name',
+    region: 'region__name', master: 'master__user__last_name',
+    address: 'address', cost: 'cost', priority: 'priority', status: 'status',
+  };
+
+  const fetchOrders = React.useCallback(async () => {
     setLoading(true);
     try {
-      const response = await api.get('/orders/');
+      const params: any = { tab: activeTab, page, page_size: pageSize };
+      if (searchTerm) params.search = searchTerm;
+      if (statusFilter) params.status = statusFilter;
+      if (masterFilter) params.master = masterFilter;
+      if (dateFrom) params.date_from = dateFrom;
+      if (dateTo) params.date_to = dateTo;
+      const ordering = ORDERING_MAP[sortField] || 'created_at';
+      params.ordering = sortOrder === 'ascend' ? ordering : `-${ordering}`;
+
+      const response = await api.get('/orders/', { params });
       setOrders(response.data.results || response.data);
+      setTotal(response.data.count ?? 0);
     } catch (error) {
       message.error('Ошибка загрузки заявок');
     } finally {
       setLoading(false);
     }
-  };
+  }, [activeTab, page, pageSize, searchTerm, statusFilter, masterFilter, dateFrom, dateTo, sortField, sortOrder]);
+
+  const fetchTabCounts = React.useCallback(async () => {
+    try {
+      const params: any = {};
+      if (dateFrom) params.date_from = dateFrom;
+      if (dateTo) params.date_to = dateTo;
+      const res = await api.get('/orders/tab_counts/', { params });
+      setTabCounts(res.data || {});
+    } catch (e) { /* счётчики не критичны */ }
+  }, [dateFrom, dateTo]);
+
+  React.useEffect(() => {
+    if (isAuthenticated) fetchOrders();
+  }, [isAuthenticated, fetchOrders]);
+
+  React.useEffect(() => {
+    if (isAuthenticated) fetchTabCounts();
+  }, [isAuthenticated, fetchTabCounts]);
 
   const fetchRegions = async () => {
     try {
@@ -134,6 +182,16 @@ const OrdersPage: React.FC = () => {
     }
   };
 
+  const handleRemoveControl = async (order: Order) => {
+    try {
+      await api.post(`/orders/${order.id}/remove_control/`, {});
+      message.success('Заявка снята с контроля');
+      fetchOrders();
+    } catch (error: any) {
+      message.error(error?.response?.data?.error || 'Ошибка');
+    }
+  };
+
   const getStatusLabel = (status: string) => {
     const labels: Record<string, string> = {
       new: 'Новая', assigned: 'Назначена', accepted: 'Принята',
@@ -169,58 +227,6 @@ const OrdersPage: React.FC = () => {
     };
     return labels[type] || type;
   };
-
-  // Фильтрация + сортировка
-  const problemOrders = orders.filter(o => o.is_problem);
-  const activeOrders = orders.filter(o => !o.is_problem && o.status !== 'confirmed' && o.status !== 'cancelled');
-  const closedOrders = orders.filter(o => !o.is_problem && (o.status === 'confirmed' || o.status === 'cancelled'));
-
-  const filterAndSort = (list: any[]) => list
-    .filter((order) => {
-      const matchesSearch = !searchText || (
-        order.address?.toLowerCase().includes(searchText.toLowerCase()) ||
-        order.street_name?.toLowerCase().includes(searchText.toLowerCase()) ||
-        order.city?.toLowerCase().includes(searchText.toLowerCase()) ||
-        order.number?.toLowerCase().includes(searchText.toLowerCase()) ||
-        order.client_info?.full_name?.toLowerCase().includes(searchText.toLowerCase())
-      );
-      const matchesStatus = statusFilter ? order.status === statusFilter : true;
-      const matchesMaster = masterFilter ? order.master?.id === masterFilter : true;
-      const matchesDate = (!dateFrom || dayjs(order.created_at).isAfter(dateFrom)) &&
-                          (!dateTo || dayjs(order.created_at).isBefore(dateTo + 'T23:59:59'));
-      return matchesSearch && matchesStatus && matchesMaster && matchesDate;
-    })
-    .sort((a: any, b: any) => {
-      const desc = sortOrder === 'descend';
-      let va: any, vb: any;
-
-      switch (sortField) {
-        case 'cost': va = a.cost || 0; vb = b.cost || 0; break;
-        case 'master': va = a.master_info?.full_name || ''; vb = b.master_info?.full_name || ''; break;
-        case 'region': va = a.region_info?.name || ''; vb = b.region_info?.name || ''; break;
-        case 'address': va = a.address || ''; vb = b.address || ''; break;
-        case 'number': va = a.number || ''; vb = b.number || ''; break;
-        case 'client': va = a.client_info?.full_name || ''; vb = b.client_info?.full_name || ''; break;
-        case 'priority':
-          const prio = { urgent: 4, high: 3, medium: 2, low: 1 };
-          va = prio[a.priority] || 0; vb = prio[b.priority] || 0;
-          break;
-        case 'created_at':
-        default:
-          va = new Date(a.created_at || 0).getTime();
-          vb = new Date(b.created_at || 0).getTime();
-          break;
-      }
-
-      if (typeof va === 'string') {
-        return desc ? vb.localeCompare(va) : va.localeCompare(vb);
-      }
-      return desc ? vb - va : va - vb;
-    });
-
-  const filteredActive = filterAndSort(activeOrders);
-  const filteredClosed = filterAndSort(closedOrders);
-  const filteredProblem = filterAndSort(problemOrders);
 
   const columns: any[] = [
     {
@@ -371,6 +377,38 @@ const OrdersPage: React.FC = () => {
     },
   ];
 
+  const controlColumns: any[] = [
+    ...columns.filter((c: any) => c.key !== 'actions'),
+    {
+      title: 'Причина контроля', dataIndex: 'control_reason', key: 'control_reason', width: 320,
+      render: (v: string, record: Order) => (
+        <div>
+          <div style={{ whiteSpace: 'normal', wordBreak: 'break-word', lineHeight: 1.35 }}>{v || '—'}</div>
+          {record.control_by_name && (
+            <div style={{ fontSize: 11, color: '#999', marginTop: 2 }}>
+              поставил: {record.control_by_name}{record.control_at ? `, ${dayjs(record.control_at).format('DD.MM.YYYY HH:mm')}` : ''}
+            </div>
+          )}
+        </div>
+      ),
+    },
+    {
+      title: 'Контролирует', dataIndex: 'controller_name', key: 'controller_name', width: 160,
+      render: (v: string) => v ? <Tag color="gold">{v}</Tag> : '—',
+    },
+    {
+      title: '', key: 'control_actions', width: 200, fixed: 'right' as const,
+      render: (_: any, record: Order) => (
+        <Space size={4}>
+          <Button size="small" onClick={() => handleViewOrder(record)}>Открыть</Button>
+          <Button size="small" icon={<UndoOutlined />} onClick={() => handleRemoveControl(record)}>
+            Снять
+          </Button>
+        </Space>
+      ),
+    },
+  ];
+
   const statusOptions = [
     { value: 'new', label: '🆕 Новая' }, { value: 'assigned', label: '📌 Назначена' },
     { value: 'accepted', label: '✅ Принята' }, { value: 'in_progress', label: '▶️ В работе' },
@@ -392,7 +430,7 @@ const OrdersPage: React.FC = () => {
           placeholder="🏷️ Статус"
           style={{ minWidth: 160 }}
           value={statusFilter}
-          onChange={setStatusFilter}
+          onChange={(v) => { setStatusFilter(v); setPage(1); }}
           options={statusOptions}
         />
         <Select
@@ -400,7 +438,7 @@ const OrdersPage: React.FC = () => {
           placeholder="📊 Сортировка"
           style={{ minWidth: 170 }}
           value={sortField}
-          onChange={setSortField}
+          onChange={(v) => { setSortField(v); setPage(1); }}
           options={[
             { value: 'created_at', label: '📅 По дате' },
             { value: 'master', label: '👤 По мастеру' },
@@ -422,6 +460,7 @@ const OrdersPage: React.FC = () => {
         <Input.Search
           placeholder="Поиск по адресу, клиенту, номеру..."
           style={{ width: 280 }}
+          value={searchText}
           onChange={(e) => setSearchText(e.target.value)}
           allowClear
         />
@@ -431,7 +470,7 @@ const OrdersPage: React.FC = () => {
           placeholder="👨‍🔧 Мастер"
           style={{ minWidth: 180 }}
           value={masterFilter}
-          onChange={setMasterFilter}
+          onChange={(v) => { setMasterFilter(v); setPage(1); }}
           filterOption={(input, option) => (option?.label as string || '').toLowerCase().includes(input.toLowerCase())}
           options={masters.map((m: any) => ({
             value: m.id,
@@ -440,12 +479,12 @@ const OrdersPage: React.FC = () => {
         />
         {activeTab === 'closed' && (
           <>
-            <Input type="date" placeholder="Дата с" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} style={{ width: 150 }} />
-            <Input type="date" placeholder="Дата по" value={dateTo} onChange={(e) => setDateTo(e.target.value)} style={{ width: 150 }} />
+            <Input type="date" placeholder="Дата с" value={dateFrom} onChange={(e) => { setDateFrom(e.target.value); setPage(1); }} style={{ width: 150 }} />
+            <Input type="date" placeholder="Дата по" value={dateTo} onChange={(e) => { setDateTo(e.target.value); setPage(1); }} style={{ width: 150 }} />
           </>
         )}
         <Tag style={{ marginLeft: 8 }}>
-          Найдено: {activeTab === 'active' ? filteredActive.length : activeTab === 'closed' ? filteredClosed.length : filteredProblem.length}
+          Найдено: {total}
         </Tag>
         <Button
           icon={<PrinterOutlined />}
@@ -470,77 +509,44 @@ const OrdersPage: React.FC = () => {
         </Button>
       </Space>
 
-      <Tabs activeKey={activeTab} onChange={setActiveTab} style={{ marginTop: 8 }}>
-        <Tabs.TabPane tab={`🔄 Активные (${activeOrders.length})`} key="active">
-          <Table
-            columns={columns}
-            dataSource={filteredActive}
-            loading={loading}
-            rowKey="id"
-            rowClassName={(r: any) => (r.sla_state === 'overdue' ? 'row-overdue' : '')}
-            scroll={{ x: 2210 }}
-            size="middle"
-            onChange={(_pagination, _filters, sorter: any) => {
-              if (sorter.field) {
-                setSortField(sorter.field);
-                setSortOrder(sorter.order || 'descend');
-              }
-            }}
-            pagination={{
-              pageSize: 15,
-              showSizeChanger: true,
-              pageSizeOptions: ['10', '15', '25', '50'],
-              showTotal: (total) => `Всего: ${total}`,
-            }}
-          />
-        </Tabs.TabPane>
-        <Tabs.TabPane tab={`✅ Закрытые (${closedOrders.length})`} key="closed">
-          <Table
-            columns={columns}
-            dataSource={filteredClosed}
-            loading={loading}
-            rowKey="id"
-            rowClassName={(r: any) => (r.sla_state === 'overdue' ? 'row-overdue' : '')}
-            scroll={{ x: 2210 }}
-            size="middle"
-            onChange={(_pagination, _filters, sorter: any) => {
-              if (sorter.field) {
-                setSortField(sorter.field);
-                setSortOrder(sorter.order || 'descend');
-              }
-            }}
-            pagination={{
-              pageSize: 15,
-              showSizeChanger: true,
-              pageSizeOptions: ['10', '15', '25', '50'],
-              showTotal: (total) => `Всего: ${total}`,
-            }}
-          />
-        </Tabs.TabPane>
-        <Tabs.TabPane tab={`⚠️ Проблемные (${problemOrders.length})`} key="problem">
-          <Table
-            columns={problemColumns}
-            dataSource={filteredProblem}
-            loading={loading}
-            rowKey="id"
-            rowClassName={(r: any) => (r.sla_state === 'overdue' ? 'row-overdue' : '')}
-            scroll={{ x: 2210 }}
-            size="middle"
-            onChange={(_pagination, _filters, sorter: any) => {
-              if (sorter.field) {
-                setSortField(sorter.field);
-                setSortOrder(sorter.order || 'descend');
-              }
-            }}
-            pagination={{
-              pageSize: 15,
-              showSizeChanger: true,
-              pageSizeOptions: ['10', '15', '25', '50'],
-              showTotal: (total) => `Всего: ${total}`,
-            }}
-          />
-        </Tabs.TabPane>
-      </Tabs>
+      <Tabs
+        activeKey={activeTab}
+        onChange={(key) => { setActiveTab(key); setPage(1); }}
+        style={{ marginTop: 8 }}
+        items={[
+          { key: 'active', label: `🔄 Активные (${tabCounts.active ?? 0})` },
+          { key: 'closed', label: `✅ Закрытые (${tabCounts.closed ?? 0})` },
+          { key: 'control', label: `🟡 На контроле (${tabCounts.control ?? 0})` },
+          { key: 'problem', label: `⚠️ Проблемные (${tabCounts.problem ?? 0})` },
+        ]}
+      />
+
+      <Table
+        columns={activeTab === 'problem' ? problemColumns : activeTab === 'control' ? controlColumns : columns}
+        dataSource={orders}
+        loading={loading}
+        rowKey="id"
+        rowClassName={(r: any) => (r.sla_state === 'overdue' ? 'row-overdue' : '')}
+        scroll={{ x: 2210 }}
+        size="middle"
+        onChange={(pagination, _filters, sorter: any) => {
+          setPage(pagination.current || 1);
+          setPageSize(pagination.pageSize || 15);
+          const s = Array.isArray(sorter) ? sorter[0] : sorter;
+          if (s?.field) {
+            setSortField(s.field as string);
+            setSortOrder(s.order || 'descend');
+          }
+        }}
+        pagination={{
+          current: page,
+          pageSize,
+          total,
+          showSizeChanger: true,
+          pageSizeOptions: ['10', '15', '25', '50', '100'],
+          showTotal: (t: number) => `Всего: ${t}`,
+        }}
+      />
 
       <Modal
         title="⚠️ Пометить заявку как проблемную"
@@ -605,6 +611,21 @@ const OrdersPage: React.FC = () => {
               <Select.Option value="high">Высокий</Select.Option>
               <Select.Option value="urgent">Срочный</Select.Option>
             </Select>
+          </Form.Item>
+          <Form.Item name="contract_required" valuePropName="checked" style={{ marginBottom: 8 }}>
+            <Checkbox>Заключить договор</Checkbox>
+          </Form.Item>
+          <Form.Item noStyle shouldUpdate={(p, c) => p.contract_required !== c.contract_required}>
+            {({ getFieldValue }) => getFieldValue('contract_required') ? (
+              <Form.Item name="contract_note" label="Комментарий по договору (мастер увидит в заявке)"
+                rules={[{ required: true, message: 'Укажите, что нужно сделать по договору' }]}>
+                <TextArea rows={2} placeholder="Например: перезаключить договор №101" />
+              </Form.Item>
+            ) : null}
+          </Form.Item>
+          <Form.Item name="act_required" valuePropName="checked"
+            extra="Мастер загрузит фото подписанного акта, без него заявку нельзя закрыть">
+            <Checkbox>Подписать акт выполненных работ</Checkbox>
           </Form.Item>
           <Button type="primary" htmlType="submit" block>Создать заявку</Button>
         </Form>

@@ -25,6 +25,7 @@ import MasterDetailPage from './pages/masters/MasterDetailPage';
 import RegionsPage from './pages/regions/RegionsPage';
 import BuildingsPage from './pages/buildings/BuildingsPage';
 import BuildingDetailPage from './pages/buildings/BuildingDetailPage';
+import BuildingDuplicatesPage from './pages/buildings/BuildingDuplicatesPage';
 import TraccarIntegrationPage from './pages/settings/TraccarIntegrationPage';
 import AdminSettingsPage from './pages/settings/AdminSettingsPage';
 import TelegramSettingsPage from './pages/settings/TelegramSettingsPage';
@@ -123,6 +124,7 @@ function AppContent() {
           <Route path="/masters/:id" element={<MasterDetailPage />} />
           <Route path="/regions" element={<RegionsPage />} />
           <Route path="/buildings" element={<BuildingsPage />} />
+          <Route path="/buildings/duplicates" element={<BuildingDuplicatesPage />} />
           <Route path="/buildings/:id" element={<BuildingDetailPage />} />
           <Route path="/reports" element={<ReportsPage />} />
           <Route path="/estimates" element={<EstimatesPage />} />
@@ -177,6 +179,7 @@ function AppContent() {
         <Route path="/masters/:id" element={<MasterDetailPage />} />
         <Route path="/regions" element={<RegionsPage />} />
         <Route path="/buildings" element={<BuildingsPage />} />
+        <Route path="/buildings/duplicates" element={<BuildingDuplicatesPage />} />
         <Route path="/buildings/:id" element={<BuildingDetailPage />} />
         <Route path="/settings/traccar" element={<TraccarIntegrationPage />} />
         <Route path="/settings/telegram" element={<TelegramSettingsPage />} />
