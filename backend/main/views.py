@@ -1278,7 +1278,10 @@ class ClientViewSet(viewsets.ModelViewSet):
     serializer_class = ClientSerializer
     filter_backends = [DjangoFilterBackend, filters.SearchFilter]
     filterset_fields = ['region', 'is_legal', 'legal_type']
-    search_fields = ['name', 'phone', 'email', 'address', 'inn', 'apartment', 'personal_account_number']
+    search_fields = ['name', 'phone', 'email', 'address', 'inn', 'apartment',
+                     'personal_account_number',
+                     # чтобы находились клиенты из деревень/посёлков и по улице дома
+                     'building__city', 'building__street_name']
 
     def get_queryset(self):
         queryset = Client.objects.select_related(
@@ -1638,14 +1641,20 @@ class ClientViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'])
     def street_autocomplete(self, request):
         """Умный поиск: улица → номера домов из базы.
-        ?q=Стрельнин — вернёт улицы; ?q=Стрельнинское&house=6 — дома."""
+        ?q=Стрельнин — вернёт улицы; ?q=Стрельнинское&house=6 — дома.
+        ?city=Низино — только улицы этого населённого пункта (деревни, посёлки)."""
         q = request.query_params.get('q', '').strip()
         house_filter = request.query_params.get('house', '').strip()
+        city = request.query_params.get('city', '').strip()
         if not q or len(q) < 2:
             return Response([])
 
+        base = Building.objects.all()
+        if city:
+            base = base.filter(city__icontains=city)
+
         if house_filter:
-            buildings = Building.objects.filter(
+            buildings = base.filter(
                 street_name__icontains=q, house_number__icontains=house_filter
             ).order_by('street_name', 'house_number').distinct('street_name', 'house_number', 'building_number')[:20]
             result, seen = [], set()
@@ -1659,49 +1668,62 @@ class ClientViewSet(viewsets.ModelViewSet):
                     result.append({'id': b.id, 'label': label, 'sub': f'{b.street_name}'})
             return Response(result)
 
-        buildings = Building.objects.filter(street_name__icontains=q).order_by('street_name').distinct('street_name')[:12]
+        buildings = base.filter(street_name__icontains=q).order_by('street_name').distinct('street_name')[:12]
         result, seen = [], set()
         for b in buildings:
             if b.street_name not in seen:
                 seen.add(b.street_name)
-                cnt = Building.objects.filter(street_name=b.street_name).count()
-                result.append({'id': b.id, 'label': b.street_name, 'sub': f'{cnt} домов', 'street': b.street_name})
+                cnt = base.filter(street_name=b.street_name).count()
+                result.append({'id': b.id, 'label': b.street_name, 'sub': f'{cnt} домов', 'street': b.street_name, 'city': b.city})
         return Response(result)
 
     @action(detail=False, methods=['get'])
     def house_autocomplete(self, request):
-        """Дома на выбранной улице.
-        ?street=Ленина — вернёт все дома на этой улице."""
+        """Дома на выбранной улице или в населённом пункте (деревни, посёлки).
+
+        ?street=Ленина — вернёт все дома на этой улице
+        ?city=Малое Верёво — вернёт все дома насёленного пункта (если ?street не задан)
+        """
         street = request.query_params.get('street', '').strip()
-        if not street or len(street) < 2:
+        city = request.query_params.get('city', '').strip()
+        if len(street) < 2 and not city:
             return Response([])
 
-        buildings = Building.objects.filter(
-            street_name__icontains=street
-        ).order_by('house_number', 'building_number').distinct('house_number', 'building_number')[:50]
+        qs = Building.objects.all()
+        if street:
+            qs = qs.filter(street_name__icontains=street)
+        if city:
+            qs = qs.filter(city__icontains=city)
+        buildings = qs.order_by('street_name', 'house_number', 'building_number').distinct(
+            'street_name', 'house_number', 'building_number'
+        )[:150]
 
         result, seen = [], set()
         for b in buildings:
-            key = f'{b.house_number}|{b.building_number or ""}'
-            if key not in seen:
-                seen.add(key)
-                label = f'д. {b.house_number}'
-                if b.building_number:
-                    label += f' корп. {b.building_number}'
-                result.append({
-                    'id': b.id,
-                    'label': label,
-                    'sub': b.street_name,
-                    'house': b.house_number,
-                    'building': b.building_number or '',
-                })
+            key = f'{b.city}|{b.street_name}|{b.house_number}|{b.building_number or ""}'
+            if key in seen:
+                continue
+            seen.add(key)
+            label = f'д. {b.house_number}'
+            if b.building_number:
+                label += f' корп. {b.building_number}'
+            result.append({
+                'id': b.id,
+                'label': label,
+                'sub': b.street_name or b.city,
+                'house': b.house_number,
+                'building': b.building_number or '',
+                'street': b.street_name,
+                'city': b.city,
+            })
 
-        # Сортируем численно: д. 2, д. 5, д. 10, а не д. 10, д. 2, д. 5
         def house_sort_key(item):
+            # Если список по насёленному пункту — группируем по улицам
+            street_key = '' if street else (item.get('street') or '')
             try:
-                return (int(item['house']), item['building'])
-            except ValueError:
-                return (0, item['house'])
+                return (street_key, int(re.match(r'\d+', item['house']).group()) if re.match(r'\d+', item['house']) else 0, item['building'])
+            except (ValueError, AttributeError):
+                return (street_key, 0, item['house'])
         result.sort(key=house_sort_key)
 
         return Response(result)

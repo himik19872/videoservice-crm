@@ -140,19 +140,28 @@ const ClientsPage: React.FC = () => {
       .finally(() => setLoading(false));
   };
 
-  // Поиск по улицам из базы (автокомплит)
+  // Поиск по улицам из базы (автокомплит) + насёленные пункты (деревни, посёлки)
   const handleStreetSearch = async (value: string) => {
     setSearchText(value);
     if (!value || value.length < 2) { setSearchOptions([]); return; }
     setSearching(true);
     try {
+      const q = value.toLowerCase().trim();
+      // Насёленные пункты, название которых подходит под запрос: «Низино», «Малое Верево» и т.п.
+      const cityOpts = (settlements || [])
+        .filter((s: any) => (s.label || '').toLowerCase().replace(/\u200b/g, '').includes(q))
+        .slice(0, 5)
+        .map((s: any) => ({
+          value: `__city__${s.value}`,
+          label: `📍 ${s.label} — насёлённый пункт (${s.count})`,
+        }));
       const streetRes = await api.get('/clients/street_autocomplete/', { params: { q: value, city: filterCity || undefined } })
         .then(r => r.data || []).catch(() => []);
       const opts = streetRes.map((s: any) => ({
         value: s.street || s.label,
         label: `🏠 ${s.label} (${s.sub})`,
       }));
-      setSearchOptions(opts);
+      setSearchOptions([...cityOpts, ...opts]);
     } catch { setSearchOptions([]); }
     finally { setSearching(false); }
   };
@@ -180,8 +189,23 @@ const ClientsPage: React.FC = () => {
       .finally(() => setHouseSearching(false));
   };
 
-  // При выборе улицы — подгружаем дома
+  // При выборе улицы (или насёленного пункта) — подгружаем дома
   const handleStreetSelect = (value: string) => {
+    // Выбран насёленный пункт из подсказки — сразу показываем его дома
+    if (value.startsWith('__city__')) {
+      const city = value.slice('__city__'.length);
+      setFilterCity(city);
+      setSearchText('');
+      setSelectedStreet('');
+      setSelectedHouse('');
+      setSelectedBuildingId(null);
+      setSelectedFlat('');
+      setHouseOptions([]);
+      setFlatOptions([]);
+      setSearchOptions([]);
+      loadHouses('', city);
+      return;
+    }
     setSearchText(value);
     setSelectedStreet(value);
     setSelectedHouse('');
@@ -424,7 +448,7 @@ const ClientsPage: React.FC = () => {
             }))}
           />
         </Col>
-        <Col xs={24} md={5}>
+        <Col xs={24} md={4}>
           <AutoComplete
             style={{ width: '100%' }}
             value={searchText}
@@ -441,15 +465,16 @@ const ClientsPage: React.FC = () => {
             />
           </AutoComplete>
         </Col>
-        <Col xs={12} md={2}>
+        <Col xs={12} md={3}>
           <Select
             showSearch
             style={{ width: '100%' }}
+            popupMatchSelectWidth={false}
             value={selectedHouse || undefined}
             placeholder={
               houseSearching ? 'Загрузка...'
                 : selectedStreet ? '🏡 Выберите дом'
-                  : filterCity ? '🏡 Дом (без улицы)' : 'Сначала город/улицу'
+                  : filterCity ? '🏡 Выберите дом' : 'Сначала город/улицу'
             }
             disabled={(!selectedStreet && !filterCity) || houseSearching}
             loading={houseSearching}
@@ -461,7 +486,7 @@ const ClientsPage: React.FC = () => {
             notFoundContent={houseSearching ? 'Загрузка...' : 'Нет домов'}
           />
         </Col>
-        <Col xs={12} md={2}>
+        <Col xs={12} md={3}>
           <AutoComplete
             style={{ width: '100%' }}
             value={selectedFlat}
@@ -504,9 +529,9 @@ const ClientsPage: React.FC = () => {
             options={managementCompanies.map((mc: any) => ({ value: String(mc.id), label: mc.short_name || mc.name }))}
           />
         </Col>
-        <Col xs={12} md={3}>
+        <Col xs={12} md={2}>
           <Input
-            placeholder="🔢 Лицевой счёт"
+            placeholder="🔢 Лиц. счёт"
             value={filterPersonalAccount}
             onChange={(e) => setFilterPersonalAccount(e.target.value)}
             onPressEnter={applyFilters}
