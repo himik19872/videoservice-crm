@@ -698,7 +698,8 @@ const MasterDetailPage: React.FC = () => {
                   )}
                 </Col>
               </Row>
-              {(stats.odometer_shifts ?? 0) === 0 && (
+              {(stats.odometer_shifts ?? 0) === 0
+                && !(shifts?.items || []).some((s: any) => s.odometer_start != null) && (
                 <Text type="secondary" style={{ fontSize: 12 }}>
                   Одометр не вводился — мастер вводит пробег с одометра при открытии и закрытии смены в приложении.
                 </Text>
@@ -959,6 +960,62 @@ const MasterDetailPage: React.FC = () => {
           </Space>
         }
       >
+        {/* Табличка с показаниями одометра по текущей / последней смене */}
+        {(() => {
+          const s = shifts?.active_shift || (shifts?.items || [])[0];
+          if (!s) return null;
+          const hasStart = s.odometer_start != null;
+          const hasEnd = s.odometer_end != null;
+          return (
+            <Card
+              size="small"
+              style={{
+                marginBottom: 12,
+                background: s.is_active ? '#f6ffed' : '#fafafa',
+                borderColor: s.is_active ? '#b7eb8f' : undefined,
+              }}
+              title={s.is_active
+                ? <span>🚗 Одометр автомобиля — смена идёт (открыта {dayjs(s.started_at).format('DD.MM в HH:mm')})</span>
+                : <span>🚗 Одометр автомобиля — последняя смена ({dayjs(s.started_at).format('DD.MM HH:mm')})</span>}
+            >
+              <Row gutter={16}>
+                <Col span={8}>
+                  <Statistic
+                    title="Начальный пробег (одометр)"
+                    value={hasStart ? Number(s.odometer_start).toLocaleString('ru-RU') : '—'}
+                    suffix={hasStart ? 'км' : undefined}
+                    valueStyle={{ color: hasStart ? '#1677ff' : '#8c8c8c', fontSize: 22 }}
+                  />
+                </Col>
+                <Col span={8}>
+                  <Statistic
+                    title="Пробег на конец смены (одометр)"
+                    value={hasEnd ? Number(s.odometer_end).toLocaleString('ru-RU') : '—'}
+                    suffix={hasEnd ? 'км' : undefined}
+                    valueStyle={{ color: hasEnd ? '#52c41a' : '#8c8c8c', fontSize: 22 }}
+                  />
+                  {!hasEnd && (
+                    <Text type="secondary" style={{ fontSize: 11 }}>
+                      {s.is_active ? 'введёт при закрытии смены' : 'не введён'}
+                    </Text>
+                  )}
+                </Col>
+                <Col span={8}>
+                  <Statistic
+                    title="Пробег за смену по одометру"
+                    value={s.odometer_km ? Number(s.odometer_km).toFixed(1) : '—'}
+                    suffix={s.odometer_km ? 'км' : undefined}
+                    valueStyle={{ color: '#722ed1', fontSize: 22 }}
+                  />
+                  <Text type="secondary" style={{ fontSize: 11 }}>
+                    по GPS: {Number(s.gps_km || 0).toFixed(1)} км
+                  </Text>
+                </Col>
+              </Row>
+            </Card>
+          );
+        })()}
+
         {(shifts?.items || []).length === 0 ? (
           <Text type="secondary">Смен ещё не было</Text>
         ) : (
@@ -1005,19 +1062,22 @@ const MasterDetailPage: React.FC = () => {
                 render: (v: number) => v ? <Tag color="red">{v}</Tag> : '—',
               },
               {
-                title: 'Одометр, км', key: 'odo', width: 150,
-                render: (_: any, r: any) => (
-                  r.odometer_start != null || r.odometer_end != null ? (
-                    <span>
-                      <Text strong>{Number(r.odometer_km || 0).toFixed(1)}</Text>
-                      {r.odometer_start != null && r.odometer_end != null && (
-                        <div style={{ fontSize: 11, color: '#8c8c8c' }}>
-                          {r.odometer_start} → {r.odometer_end}
-                        </div>
-                      )}
-                    </span>
-                  ) : '—'
-                ),
+                title: 'Одометр начало', dataIndex: 'odometer_start', key: 'odo_start', width: 120,
+                render: (v: number | null) => v != null
+                  ? <Text strong>{Number(v).toLocaleString('ru-RU')}</Text>
+                  : '—',
+              },
+              {
+                title: 'Одометр конец', dataIndex: 'odometer_end', key: 'odo_end', width: 130,
+                render: (v: number | null, r: any) => v != null
+                  ? <Text strong>{Number(v).toLocaleString('ru-RU')}</Text>
+                  : (r.is_active ? <Tag color="green">смена идёт</Tag> : '—'),
+              },
+              {
+                title: 'За смену, км', key: 'odo_km', width: 110,
+                render: (_: any, r: any) => r.odometer_km
+                  ? <Text strong style={{ color: '#722ed1' }}>{Number(r.odometer_km).toFixed(1)}</Text>
+                  : '—',
               },
               {
                 title: 'GPS, км', dataIndex: 'gps_km', key: 'gps', width: 90,
