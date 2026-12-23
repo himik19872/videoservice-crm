@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Typography, Card, Table, Button, Space, Modal, Form, Input, message, Tag, Popconfirm, Select, Row, Col, Checkbox } from 'antd';
-import { PlusOutlined, EditOutlined, DeleteOutlined, HomeOutlined, DollarOutlined, ReloadOutlined } from '@ant-design/icons';
+import { Typography, Card, Table, Button, Space, Modal, Form, Input, message, Tag, Popconfirm, Select, Row, Col, Checkbox, Radio, Alert } from 'antd';
+import { PlusOutlined, EditOutlined, DeleteOutlined, HomeOutlined, DollarOutlined, ReloadOutlined, MergeCellsOutlined } from '@ant-design/icons';
 import api from '../services/api';
 import { Link } from 'react-router-dom';
 import type { ManagementCompany, Tariff } from '../types';
@@ -22,6 +22,11 @@ const CompaniesPage: React.FC = () => {
   const [query, setQuery] = useState('');
   const [filterPayment, setFilterPayment] = useState('');
   const [onlyActive, setOnlyActive] = useState(false);
+  // Объединение УК-дублей
+  const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [mergeKeeperId, setMergeKeeperId] = useState<number | null>(null);
+  const [merging, setMerging] = useState(false);
 
   const fetchData = async (search?: string) => {
     setLoading(true);
@@ -42,6 +47,7 @@ const CompaniesPage: React.FC = () => {
   const doSearch = (value: string) => {
     const v = value.trim();
     setQuery(v);
+    setSelectedRowKeys([]);
     fetchData(v);
   };
 
@@ -66,6 +72,46 @@ const CompaniesPage: React.FC = () => {
       else { await api.post('/management-companies/', values); message.success('Создана'); }
       setModalOpen(false); fetchData();
     } catch (e) { message.error('Ошибка сохранения'); }
+  };
+
+  // ── Объединение УК-дублей ──
+  const selectedCompanies = companies.filter((c) => selectedRowKeys.includes(c.id));
+
+  const openMerge = () => {
+    if (selectedRowKeys.length < 2) {
+      message.warning('Выберите минимум две УК для объединения');
+      return;
+    }
+    setMergeKeeperId(Number(selectedRowKeys[0]));
+    setMergeOpen(true);
+  };
+
+  const handleMerge = async () => {
+    if (!mergeKeeperId) {
+      message.warning('Укажите, какую УК оставить');
+      return;
+    }
+    const sourceIds = selectedRowKeys.map(Number).filter((x) => x !== mergeKeeperId);
+    if (!sourceIds.length) return;
+    setMerging(true);
+    try {
+      const res = await api.post(`/management-companies/${mergeKeeperId}/merge/`,
+        { source_ids: sourceIds }, { timeout: 180000 });
+      const d = res.data || {};
+      message.success(
+        `Объединено УК: ${(d.merged || []).length}. Перенесено: домов ${d.buildings_moved || 0}, ` +
+        `клиентов ${d.clients_moved || 0}, заявок ${d.orders_moved || 0}, ` +
+        `договоров ${d.contracts_moved || 0}, начислений ${d.payments_moved || 0}`,
+        8
+      );
+      setMergeOpen(false);
+      setSelectedRowKeys([]);
+      fetchData();
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || 'Ошибка объединения', 6);
+    } finally {
+      setMerging(false);
+    }
   };
 
   // ── Применить тариф ──
@@ -159,6 +205,11 @@ const CompaniesPage: React.FC = () => {
       <Space style={{ width: '100%', justifyContent: 'space-between', marginBottom: 16 }}>
         <Title level={3} style={{ margin: 0 }}>🏢 Управляющие компании / ТСЖ</Title>
         <Space>
+          {selectedRowKeys.length >= 2 && (
+            <Button icon={<MergeCellsOutlined />} onClick={openMerge}>
+              Объединить выбранные ({selectedRowKeys.length})
+            </Button>
+          )}
           <Link to="/management-companies/create">
             <Button type="primary" icon={<PlusOutlined />}>Создать с домами</Button>
           </Link>
@@ -218,6 +269,10 @@ const CompaniesPage: React.FC = () => {
           loading={loading}
           pagination={{ pageSize: 20, showSizeChanger: true }}
           size="small"
+          rowSelection={{
+            selectedRowKeys,
+            onChange: (keys) => setSelectedRowKeys(keys),
+          }}
           locale={{ emptyText: query ? 'Ничего не найдено по запросу' : 'Список пуст' }}
           expandable={{
             expandedRowRender,
@@ -225,6 +280,48 @@ const CompaniesPage: React.FC = () => {
           }}
         />
       </Card>
+
+      {/* Модалка объединения УК-дублей */}
+      <Modal
+        title="Объединить УК / ТСЖ"
+        open={mergeOpen}
+        onCancel={() => setMergeOpen(false)}
+        onOk={handleMerge}
+        okText={mergeKeeperId ? `Объединить (${selectedRowKeys.length})` : 'Объединить'}
+        okButtonProps={{ loading: merging, icon: <MergeCellsOutlined /> }}
+        width={620}
+      >
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="Дубли будут удалены"
+          description="Дома, жители, заявки, сметы, договоры обслуживания, начисления и контакты выбранных УК будут перенесены на основную УК. Действие необратимо."
+        />
+        <Text strong style={{ display: 'block', marginBottom: 8 }}>
+          Оставить основной (все данные перейдут в неё):
+        </Text>
+        <Radio.Group
+          value={mergeKeeperId}
+          onChange={(e) => setMergeKeeperId(e.target.value)}
+          style={{ width: '100%' }}
+        >
+          <Space direction="vertical" style={{ width: '100%' }}>
+            {selectedCompanies.map((c) => (
+              <Radio key={c.id} value={c.id} style={{ width: '100%' }}>
+                <Text strong>{c.name}</Text>
+                {c.short_name ? <Text type="secondary"> ({c.short_name})</Text> : null}
+                {c.inn ? <Text type="secondary"> · ИНН {c.inn}</Text> : null}
+                <Tag color="blue" style={{ marginLeft: 6 }}>клиентов: {(c as any).clients_count ?? 0}</Tag>
+              </Radio>
+            ))}
+          </Space>
+        </Radio.Group>
+        <div style={{ marginTop: 12, fontSize: 12, color: '#8c8c8c' }}>
+          Остальные выбранные УК ({Math.max(0, selectedRowKeys.length - 1)}) будут удалены,
+          всё их содержимое перейдёт на основную.
+        </div>
+      </Modal>
 
       {/* Модалка создания/редактирования */}
       <Modal title={editing ? 'Редактировать УК' : 'Новая УК'} open={modalOpen}

@@ -9663,6 +9663,100 @@ class ManagementCompanyViewSet(viewsets.ModelViewSet):
         company.save()
         return Response(ManagementCompanySerializer(company).data)
 
+    @action(detail=True, methods=['post'], url_path='merge')
+    def merge(self, request, pk=None):
+        """Объединить УК/ТСЖ-дубли: всё переносится на эту УК, дубли удаляются."""
+        from django.db import transaction
+
+        keeper = self.get_object()
+        source_ids = request.data.get('source_ids') or []
+        try:
+            source_ids = [int(x) for x in source_ids if int(x) != keeper.id]
+        except (TypeError, ValueError):
+            return Response({'error': 'Некорректный список УК'}, status=400)
+        if not source_ids:
+            return Response({'error': 'Не указаны УК для объединения'}, status=400)
+
+        sources = list(ManagementCompany.objects.filter(id__in=source_ids))
+        if not sources:
+            return Response({'error': 'УК не найдены'}, status=404)
+
+        merged = []
+        buildings_moved = clients_moved = orders_moved = estimates_moved = 0
+        contracts_moved = payments_moved = contacts_moved = comments_moved = 0
+
+        # Реквизиты, которые не должны остаться пустыми после объединения
+        fill_fields = ['short_name', 'inn', 'phone', 'email', 'contract_number',
+                       'contract_date', 'contract_amount', 'notes']
+
+        with transaction.atomic():
+            for src in sources:
+                # Дома
+                buildings_moved += Building.objects.filter(
+                    management_company_fk=src
+                ).update(management_company_fk=keeper)
+
+                # Жители
+                clients_moved += Client.objects.filter(
+                    management_company=src
+                ).update(management_company=keeper)
+
+                # Заявки
+                orders_moved += Order.objects.filter(
+                    management_company=src
+                ).update(management_company=keeper)
+
+                # Сметы
+                estimates_moved += CommercialEstimate.objects.filter(
+                    management_company=src
+                ).update(management_company=keeper)
+
+                # Договоры обслуживания, начисления и оплаты
+                contracts_moved += MCContract.objects.filter(
+                    management_company=src
+                ).update(management_company=keeper)
+                payments_moved += MCPayment.objects.filter(
+                    management_company=src
+                ).update(management_company=keeper)
+
+                # Контакты и история обращений
+                contacts_moved += MCContact.objects.filter(
+                    management_company=src
+                ).update(management_company=keeper)
+                comments_moved += MCComment.objects.filter(
+                    management_company=src
+                ).update(management_company=keeper)
+
+                # Пустые реквизиты основной УК дополняем из дубля
+                for field in fill_fields:
+                    cur = getattr(keeper, field, None)
+                    val = getattr(src, field, None)
+                    if (cur in (None, '', 0) or (field == 'contract_amount' and not cur)) and val:
+                        setattr(keeper, field, val)
+                keeper.save()
+
+                merged.append({
+                    'id': src.id,
+                    'name': src.name,
+                    'short_name': src.short_name,
+                })
+                src.delete()
+
+        return Response({
+            'ok': True,
+            'keeper_id': keeper.id,
+            'keeper_name': keeper.name,
+            'merged': merged,
+            'buildings_moved': buildings_moved,
+            'clients_moved': clients_moved,
+            'orders_moved': orders_moved,
+            'estimates_moved': estimates_moved,
+            'contracts_moved': contracts_moved,
+            'payments_moved': payments_moved,
+            'contacts_moved': contacts_moved,
+            'comments_moved': comments_moved,
+        })
+
     @action(detail=True, methods=['get'])
     def acts(self, request, pk=None):
         """Акты выполненных работ по УК/ТСЖ: фото актов из заявок её домов/клиентов."""
