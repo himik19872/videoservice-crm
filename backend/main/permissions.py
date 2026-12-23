@@ -96,6 +96,7 @@ ROLE_PERMISSIONS = {
     'accountant': frozenset({
         'orders_view_all', 'payments_view', 'salary_view', 'salary_manage', 'reports_view',
         'finance_export', 'clients_view', 'companies_view',
+        'masters_view',  # карточка мастера: пробег, топливо, заправки, печать отчёта
         'estimates_view', 'estimates_invoice', 'estimates_payment',
         'messages_view', 'messages_send',
     }),
@@ -284,6 +285,15 @@ MC_ACTION_RULES = [
 ]
 
 
+# Журнал заправок мастера и печать его отчёта: права проверяются во вьюхе
+# (мастер — себе, диспетчер/руководство — всем, бухгалтер — заправки)
+MASTER_FUEL_RULES = [
+    (re.compile(r'^/api/masters/\d+/fuel_records/?$'), None),
+    (re.compile(r'^/api/masters/\d+/fuel_records/[^/]+/?$'), None),
+    (re.compile(r'^/api/masters/\d+/mileage/print/?$'), 'masters_view'),
+]
+
+
 # Права, которые подразумевают право на просмотр своего раздела:
 # нельзя управлять тем, чего сотрудник не видит в интерфейсе.
 IMPLIED_PERMISSIONS = {
@@ -426,6 +436,11 @@ def required_permission(method: str, path: str):
 
     # УК/ТСЖ: договоры, начисления и оплаты (права проверяются во вьюхе)
     for pattern, perm in MC_ACTION_RULES:
+        if pattern.match(path):
+            return perm
+
+    # Заправки мастера и печать его отчёта
+    for pattern, perm in MASTER_FUEL_RULES:
         if pattern.match(path):
             return perm
 

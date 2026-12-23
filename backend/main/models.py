@@ -993,6 +993,60 @@ class MasterDailyMileage(models.Model):
         return f'{self.master} — {self.date:%d.%m.%Y}: {self.distance_km:.1f} км'
 
 
+class MasterFuelRecord(models.Model):
+    """Заправка автомобиля мастера (журнал заправок).
+
+    Мастер или бухгалтер вносит: когда, сколько литров, какое топливо,
+    по какой цене, показание одометра и где заправился."""
+    FUEL_TYPES = Master.FUEL_TYPES
+
+    SOURCES = [
+        ('web', _('Веб-интерфейс')),
+        ('app', _('Приложение мастера')),
+    ]
+
+    master = models.ForeignKey(Master, on_delete=models.CASCADE,
+                               related_name='fuel_records', verbose_name=_('Мастер'))
+    filled_at = models.DateField(db_index=True, verbose_name=_('Дата заправки'))
+    liters = models.DecimalField(max_digits=8, decimal_places=2, verbose_name=_('Литров'))
+    fuel_type = models.CharField(max_length=10, choices=FUEL_TYPES, default='ai95',
+                                  verbose_name=_('Тип топлива'))
+    price_per_liter = models.DecimalField(max_digits=8, decimal_places=2, default=0,
+                                           verbose_name=_('Цена за литр (₽)'))
+    total_cost = models.DecimalField(max_digits=12, decimal_places=2, default=0,
+                                      verbose_name=_('Сумма (₽)'))
+    odometer = models.PositiveIntegerField(null=True, blank=True,
+                                            verbose_name=_('Показание одометра (км)'))
+    station = models.CharField(max_length=200, blank=True, default='',
+                               verbose_name=_('АЗС'))
+    notes = models.TextField(blank=True, default='', verbose_name=_('Примечание'))
+    source = models.CharField(max_length=10, choices=SOURCES, default='web',
+                              verbose_name=_('Источник'))
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='fuel_records_created',
+                                    verbose_name=_('Внёс'))
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name=_('Создана'))
+
+    class Meta:
+        verbose_name = _('Заправка мастера')
+        verbose_name_plural = _('Заправки мастеров')
+        ordering = ['-filled_at', '-id']
+
+    def save(self, *args, **kwargs):
+        # Сумма считается как литры × цена, если не указана вручную
+        try:
+            liters = float(self.liters or 0)
+            price = float(self.price_per_liter or 0)
+            if price > 0:
+                self.total_cost = round(liters * price, 2)
+        except (TypeError, ValueError):
+            pass
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f'{self.master} — {self.filled_at:%d.%m.%Y}: {self.liters} л'
+
+
 class TraccarMileage(models.Model):
     """Пробег мастера по заявке"""
     order = models.OneToOneField(Order, on_delete=models.CASCADE, related_name='mileage', verbose_name=_('Заявка'))

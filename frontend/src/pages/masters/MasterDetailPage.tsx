@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Typography, Card, Descriptions, Tag, Space, Button, Divider, Form, Input, Select, Switch, message, Spin, Popconfirm, Row, Col, Statistic, Table, Modal, InputNumber, Tabs, DatePicker, Avatar, Segmented, Tooltip, Checkbox, TimePicker } from 'antd';
-import { ArrowLeftOutlined, EditOutlined, DeleteOutlined, SaveOutlined, CloseOutlined, BarChartOutlined, ReloadOutlined, AimOutlined, ToolOutlined, ShopOutlined, ExportOutlined, ImportOutlined, CheckCircleOutlined, WarningOutlined, SendOutlined, QrcodeOutlined, KeyOutlined, UserOutlined } from '@ant-design/icons';
+import { Typography, Card, Descriptions, Tag, Space, Button, Divider, Form, Input, Select, Switch, message, Spin, Popconfirm, Row, Col, Statistic, Table, Modal, InputNumber, Tabs, DatePicker, Avatar, Segmented, Tooltip, Checkbox, TimePicker, Dropdown } from 'antd';
+import { ArrowLeftOutlined, EditOutlined, DeleteOutlined, SaveOutlined, CloseOutlined, BarChartOutlined, ReloadOutlined, AimOutlined, ToolOutlined, ShopOutlined, ExportOutlined, ImportOutlined, CheckCircleOutlined, WarningOutlined, SendOutlined, QrcodeOutlined, KeyOutlined, UserOutlined, PrinterOutlined, PlusOutlined } from '@ant-design/icons';
 import { QRCodeSVG } from 'qrcode.react';
 import { useNavigate, useParams } from 'react-router-dom';
 import api from '../../services/api';
@@ -72,6 +72,13 @@ const MasterDetailPage: React.FC = () => {
   const [mileagePeriod, setMileagePeriod] = useState<'day' | 'week' | 'month'>('week');
   const [mileageDate, setMileageDate] = useState<string>(dayjs().format('YYYY-MM-DD'));
 
+  // Журнал заправок
+  const [fuelRecords, setFuelRecords] = useState<any>(null);
+  const [fuelLoading, setFuelLoading] = useState(false);
+  const [fuelModal, setFuelModal] = useState(false);
+  const [fuelSaving, setFuelSaving] = useState(false);
+  const [fuelForm] = Form.useForm();
+
   // История заявок мастера
   const [historyPeriod, setHistoryPeriod] = useState<'day' | 'week' | 'month' | 'year' | 'all' | 'custom'>('month');
   const [historyRange, setHistoryRange] = useState<any>(null);
@@ -89,6 +96,7 @@ const MasterDetailPage: React.FC = () => {
     fetchCard();
     fetchMileage('week');
     fetchShifts();
+    fetchFuelRecords();
   }, [id]);
 
   useEffect(() => {
@@ -145,6 +153,104 @@ const MasterDetailPage: React.FC = () => {
       /* данных может ещё не быть */
     } finally {
       setMileageLoading(false);
+    }
+  };
+
+  // ── Журнал заправок мастера ──
+  const fetchFuelRecords = async () => {
+    setFuelLoading(true);
+    try {
+      const res = await api.get(`/masters/${id}/fuel_records/`);
+      setFuelRecords(res.data);
+    } catch (e) {
+      /* журнал может быть недоступен */
+    } finally {
+      setFuelLoading(false);
+    }
+  };
+
+  const openFuelModal = () => {
+    fuelForm.resetFields();
+    fuelForm.setFieldsValue({
+      filled_at: dayjs(),
+      fuel_type: (master as any)?.fuel_type || 'ai95',
+      price_per_liter: Number((master as any)?.fuel_price) || undefined,
+    });
+    setFuelModal(true);
+  };
+
+  const handleSaveFuel = async (v: any) => {
+    setFuelSaving(true);
+    try {
+      await api.post(`/masters/${id}/fuel_records/`, {
+        filled_at: v.filled_at ? dayjs(v.filled_at).format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
+        liters: v.liters,
+        fuel_type: v.fuel_type,
+        price_per_liter: v.price_per_liter ?? 0,
+        odometer: v.odometer ?? null,
+        station: v.station || '',
+        notes: v.notes || '',
+      });
+      message.success('Заправка добавлена');
+      setFuelModal(false);
+      fetchFuelRecords();
+      fetchStats(statsRange);
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || 'Ошибка сохранения');
+    } finally {
+      setFuelSaving(false);
+    }
+  };
+
+  const handleDeleteFuel = async (rid: number) => {
+    try {
+      await api.delete(`/masters/${id}/fuel_records/${rid}/`);
+      message.success('Запись удалена');
+      fetchFuelRecords();
+      fetchStats(statsRange);
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || 'Ошибка удаления');
+    }
+  };
+
+  // ── Печать отчёта по пробегу и топливу ──
+  //  Окно открываем СРАЗУ (синхронно в обработчике клика), содержимое
+  //  дописываем после загрузки — иначе браузер блокирует попап.
+  const printMileageReport = async (period: 'day' | 'week' | 'month') => {
+    const w = window.open('', '_blank');
+    if (!w) {
+      message.error('Браузер заблокировал окно печати — разрешите всплывающие окна для сайта');
+      return;
+    }
+    try {
+      w.document.write(
+        '<html><head><meta charset="utf-8"><title>Печать…</title></head>' +
+        '<body style="font-family:Arial,sans-serif;padding:24px;color:#555">Формируем отчёт…</body></html>'
+      );
+      w.document.close();
+    } catch { /* окно могло ещё не создаться */ }
+    try {
+      const token = localStorage.getItem('token');
+      const url = `/api/masters/${id}/mileage/print/?period=${period}&date=${mileageDate}`;
+      const response = await fetch(url, { headers: { Authorization: `Token ${token}` } });
+      const html = await response.text();
+      if (!response.ok) {
+        try {
+          w.document.body.innerHTML =
+            '<p style="font-family:Arial,sans-serif;padding:24px;color:#cf1322">Не удалось сформировать отчёт</p>';
+        } catch { /* ignore */ }
+        message.error('Не удалось сформировать отчёт');
+        return;
+      }
+      w.document.open();
+      w.document.write(html);
+      w.document.close();
+    } catch (e) {
+      try {
+        w.document.body.innerHTML =
+          '<p style="font-family:Arial,sans-serif;padding:24px;color:#cf1322">Ошибка печати</p>';
+      } catch { /* ignore */ }
+      message.error('Ошибка печати');
     }
   };
 
@@ -742,6 +848,20 @@ const MasterDetailPage: React.FC = () => {
                 <Col span={8}>
                   <Statistic title="Стоимость топлива" value={stats.fuel_cost ?? 0} suffix="₽" precision={2} />
                 </Col>
+                <Col span={8}>
+                  <Statistic
+                    title={`Заправлено по журналу${stats.fuel_records_count ? ` (${stats.fuel_records_count})` : ''}`}
+                    value={stats.fuel_filled_liters ?? 0}
+                    suffix="л"
+                    precision={2}
+                    valueStyle={{ color: '#cf1322' }}
+                  />
+                  {(stats.fuel_filled_cost ?? 0) > 0 && (
+                    <Text type="secondary" style={{ fontSize: 11 }}>
+                      {Number(stats.fuel_filled_cost).toLocaleString('ru-RU')} ₽
+                    </Text>
+                  )}
+                </Col>
               </Row>
               {(stats.distance_km ?? 0) > 0 && (stats.fuel_price ?? 0) === 0 && (
                 <Text type="warning" style={{ fontSize: 12 }}>
@@ -817,6 +937,19 @@ const MasterDetailPage: React.FC = () => {
                   onClick={() => fetchMileage(mileagePeriod, mileageDate, true)}>
                   Синхронизировать
                 </Button>
+                <Dropdown
+                  trigger={['click']}
+                  menu={{
+                    items: [
+                      { key: 'day', label: '🖨 За день' },
+                      { key: 'week', label: '🖨 За неделю (7 дней)' },
+                      { key: 'month', label: '🖨 За календарный месяц' },
+                    ],
+                    onClick: ({ key }) => printMileageReport(key as 'day' | 'week' | 'month'),
+                  }}
+                >
+                  <Button size="small" type="primary" icon={<PrinterOutlined />}>Печать</Button>
+                </Dropdown>
               </Space>
             }
           >
@@ -875,6 +1008,63 @@ const MasterDetailPage: React.FC = () => {
               </div>
               <MasterTrackMap points={mileage?.points || []} height="320px" />
             </div>
+          </Card>
+
+          <Divider />
+          <Card
+            title="⛽ Заправки мастера"
+            size="small"
+            extra={
+              <Button size="small" type="primary" icon={<PlusOutlined />} onClick={openFuelModal}>
+                Добавить заправку
+              </Button>
+            }
+          >
+            <Row gutter={[12, 12]}>
+              <Col span={8}>
+                <Statistic title="Заправлено" value={fuelRecords?.total_liters || 0} suffix="л" precision={2} />
+              </Col>
+              <Col span={8}>
+                <Statistic title="Сумма заправок" value={fuelRecords?.total_cost || 0} suffix="₽" precision={2} />
+              </Col>
+              <Col span={8}>
+                <Statistic title="Записей" value={fuelRecords?.count || 0} />
+              </Col>
+            </Row>
+            <div style={{ marginTop: 6, color: '#888', fontSize: 12 }}>
+              Заправки видит и мастер в приложении (будет добавлено позже).
+              Расход по норме за этот же период — в разделе «Пробег и топливо» выше.
+            </div>
+            <Table
+              style={{ marginTop: 8 }}
+              dataSource={fuelRecords?.items || []}
+              rowKey="id"
+              size="small"
+              loading={fuelLoading}
+              pagination={{ pageSize: 10 }}
+              locale={{ emptyText: 'Заправок пока нет — нажмите «Добавить заправку»' }}
+              columns={[
+                { title: 'Дата', dataIndex: 'filled_at', key: 'filled_at', width: 110,
+                  render: (v: string) => dayjs(v).format('DD.MM.YYYY') },
+                { title: 'Литры', dataIndex: 'liters', key: 'liters', width: 90, align: 'right' as const,
+                  render: (v: any) => <b>{Number(v || 0).toFixed(2)}</b> },
+                { title: 'Топливо', dataIndex: 'fuel_type_display', key: 'ft', width: 130 },
+                { title: 'Цена ₽/л', dataIndex: 'price_per_liter', key: 'price', width: 100, align: 'right' as const,
+                  render: (v: any) => Number(v || 0) > 0 ? Number(v).toFixed(2) : '—' },
+                { title: 'Сумма ₽', dataIndex: 'total_cost', key: 'cost', width: 110, align: 'right' as const,
+                  render: (v: any) => Number(v || 0) > 0 ? Number(v).toFixed(2) : '—' },
+                { title: 'Одометр', dataIndex: 'odometer', key: 'odometer', width: 110,
+                  render: (v: any) => v ? `${Number(v).toLocaleString('ru-RU')} км` : '—' },
+                { title: 'АЗС', dataIndex: 'station', key: 'station', ellipsis: true },
+                { title: 'Примечание', dataIndex: 'notes', key: 'notes', ellipsis: true },
+                { title: '', key: 'del', width: 50,
+                  render: (_: any, r: any) => (
+                    <Popconfirm title="Удалить заправку?" onConfirm={() => handleDeleteFuel(r.id)}>
+                      <Button size="small" danger icon={<DeleteOutlined />} />
+                    </Popconfirm>
+                  ) },
+              ]}
+            />
           </Card>
 
           <Divider />
@@ -1480,6 +1670,42 @@ const MasterDetailPage: React.FC = () => {
           ]}
           locale={{ emptyText: 'Позиций нет — мастер ещё ничего не сдал' }}
         />
+      </Modal>
+
+      {/* Модалка: заправка мастера */}
+      <Modal title="⛽ Новая заправка" open={fuelModal} onCancel={() => setFuelModal(false)} footer={null} width={460}>
+        <Form form={fuelForm} layout="vertical" onFinish={handleSaveFuel}>
+          <Form.Item name="filled_at" label="Дата заправки" rules={[{ required: true, message: 'Укажите дату' }]}>
+            <DatePicker style={{ width: '100%' }} format="DD.MM.YYYY" />
+          </Form.Item>
+          <Space style={{ width: '100%' }}>
+            <Form.Item name="liters" label="Литров" rules={[{ required: true, message: 'Укажите литры' }]} style={{ width: 200 }}>
+              <InputNumber min={0.01} step={1} style={{ width: '100%' }} placeholder="45" />
+            </Form.Item>
+            <Form.Item name="fuel_type" label="Топливо" style={{ width: 230 }}>
+              <Select options={[
+                { label: 'Бензин АИ-92', value: 'ai92' },
+                { label: 'Бензин АИ-95', value: 'ai95' },
+                { label: 'Бензин АИ-98', value: 'ai98' },
+                { label: 'Дизель', value: 'dt' },
+                { label: 'Газ', value: 'gas' },
+                { label: 'Электро', value: 'electric' },
+              ]} />
+            </Form.Item>
+          </Space>
+          <Space style={{ width: '100%' }}>
+            <Form.Item name="price_per_liter" label="Цена за литр (₽)" style={{ width: 200 }}
+              extra="Сумма посчитается автоматически">
+              <InputNumber min={0} step={0.5} style={{ width: '100%' }} />
+            </Form.Item>
+            <Form.Item name="odometer" label="Показание одометра (км)" style={{ width: 230 }}>
+              <InputNumber min={0} step={1} style={{ width: '100%' }} />
+            </Form.Item>
+          </Space>
+          <Form.Item name="station" label="АЗС"><Input placeholder="Например: Лукойл, ул. Ленина" /></Form.Item>
+          <Form.Item name="notes" label="Примечание"><Input.TextArea rows={2} /></Form.Item>
+          <Button type="primary" htmlType="submit" block loading={fuelSaving}>Сохранить</Button>
+        </Form>
       </Modal>
     </div>
   );

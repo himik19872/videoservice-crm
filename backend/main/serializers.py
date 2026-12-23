@@ -17,6 +17,7 @@ from .models import AsteriskSipPeer, AsteriskTrunk, AsteriskRoute, AsteriskIvr, 
 from .models import AsteriskVoicemail, AsteriskCallRecording
 from .models import BuildingEntrance, ManagementCompany, Tariff, PaymentRecord, BewardDevice, BuildingSystem
 from .models import MCContact, MCPayment, MCComment, MCContract
+from .models import MasterFuelRecord
 from .models import ReturnRequest, ReturnOrder, ReturnOrderItem
 
 
@@ -138,6 +139,46 @@ class RegionSerializer(serializers.ModelSerializer):
     class Meta:
         model = Region
         fields = ['id', 'name', 'description']
+
+
+class MasterFuelRecordSerializer(serializers.ModelSerializer):
+    """Журнал заправок мастера."""
+    fuel_type_display = serializers.CharField(source='get_fuel_type_display', read_only=True)
+    source_display = serializers.CharField(source='get_source_display', read_only=True)
+    created_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = MasterFuelRecord
+        fields = [
+            'id', 'master', 'filled_at', 'liters', 'fuel_type', 'fuel_type_display',
+            'price_per_liter', 'total_cost', 'odometer', 'station', 'notes',
+            'source', 'source_display', 'created_by', 'created_by_name', 'created_at',
+        ]
+        read_only_fields = ['id', 'master', 'created_by', 'created_at', 'total_cost']
+
+    def get_created_by_name(self, obj):
+        u = getattr(obj, 'created_by', None)
+        if not u:
+            return ''
+        return u.get_full_name() or u.username
+
+    def validate_liters(self, value):
+        if value is None or float(value) <= 0:
+            raise serializers.ValidationError('Укажите количество литров')
+        return value
+
+    def create(self, validated_data):
+        # Сумма = литры × цена (если цена не указана — 0)
+        liters = float(validated_data.get('liters') or 0)
+        price = float(validated_data.get('price_per_liter') or 0)
+        validated_data['total_cost'] = round(liters * price, 2) if price else 0
+        return super().create(validated_data)
+
+    def update(self, instance, validated_data):
+        liters = float(validated_data.get('liters', instance.liters) or 0)
+        price = float(validated_data.get('price_per_liter', instance.price_per_liter) or 0)
+        validated_data['total_cost'] = round(liters * price, 2) if price else 0
+        return super().update(instance, validated_data)
 
 
 class MasterSerializer(serializers.ModelSerializer):

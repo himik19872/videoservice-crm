@@ -36,6 +36,7 @@ from .models import AsteriskVoicemail, AsteriskCallRecording
 from .models import BuildingEntrance, ManagementCompany, Tariff, PaymentRecord, BewardDevice, BuildingSystem, Apartment
 from .models import BuildingDuplicateIgnore
 from .models import MCContact, MCPayment, MCComment, MCContract
+from .models import MasterFuelRecord
 from .models import ReturnRequest, ReturnOrder, ReturnOrderItem
 from .models import AppVersion  # noqa
 from django.db.models import Q
@@ -64,6 +65,7 @@ from .serializers import AsteriskVoicemailSerializer, AsteriskCallRecordingSeria
 from .serializers import BuildingEntranceSerializer, ManagementCompanySerializer, TariffSerializer, PaymentRecordSerializer, BewardDeviceSerializer
 from .serializers import BuildingSystemSerializer
 from .serializers import MCContactSerializer, MCPaymentSerializer, MCCommentSerializer, MCContractSerializer
+from .serializers import MasterFuelRecordSerializer
 from .serializers import ApartmentSerializer, ApartmentDetailSerializer
 from .serializers import AuditLogSerializer
 from .serializers import ReturnRequestSerializer, ReturnOrderSerializer, ReturnOrderItemSerializer
@@ -319,6 +321,408 @@ class MasterViewSet(viewsets.ModelViewSet):
             'active_shift': active,
             'items': items,
         })
+
+    # ══════════════════ Журнал заправок мастера ══════════════════
+    @staticmethod
+    def _can_edit_fuel(user, master):
+        """Кто может вносить заправки: мастер (себе), диспетчер/руководство, бухгалтер."""
+        from .permissions import user_has
+        if getattr(user, 'is_superuser', False):
+            return True
+        if user_has(user, 'masters_view') or user_has(user, 'masters_manage'):
+            return True
+        if user_has(user, 'payments_view') or user_has(user, 'finance_export'):
+            return True
+        if master.user_id == getattr(user, 'id', None):
+            return True
+        return False
+
+    @action(detail=True, methods=['get', 'post'], url_path='fuel_records')
+    def fuel_records(self, request, pk=None):
+        """Журнал заправок мастера: список и добавление заправки."""
+        from django.utils.dateparse import parse_date
+        master = self.get_object()
+
+        if request.method == 'GET':
+            qs = MasterFuelRecord.objects.filter(master=master).select_related('created_by')
+            d_from = parse_date(request.query_params.get('date_from') or '')
+            d_to = parse_date(request.query_params.get('date_to') or '')
+            if d_from:
+                qs = qs.filter(filled_at__gte=d_from)
+            if d_to:
+                qs = qs.filter(filled_at__lte=d_to)
+            rows = list(qs.order_by('-filled_at', '-id')[:300])
+            liters = round(sum(float(r.liters or 0) for r in rows), 2)
+            cost = round(sum(float(r.total_cost or 0) for r in rows), 2)
+            return Response({
+                'master_id': master.id,
+                'master_name': str(master),
+                'count': len(rows),
+                'total_liters': liters,
+                'total_cost': cost,
+                'items': MasterFuelRecordSerializer(rows, many=True).data,
+            })
+
+        if not self._can_edit_fuel(request.user, master):
+            return Response({'error': 'Недостаточно прав для внесения заправки'}, status=403)
+
+        data = request.data.copy() if hasattr(request.data, 'copy') else dict(request.data)
+        if not data.get('filled_at'):
+            data['filled_at'] = timezone.localdate().isoformat()
+        if not data.get('fuel_type'):
+            data['fuel_type'] = master.fuel_type or 'ai95'
+        # Цена по умолчанию — из карточки мастера
+        if not data.get('price_per_liter') and master.fuel_price:
+            data['price_per_liter'] = float(master.fuel_price)
+        serializer = MasterFuelRecordSerializer(data=data)
+        serializer.is_valid(raise_exception=True)
+        record = serializer.save(master=master, created_by=request.user,
+                                 source=(request.data.get('source') or 'web'))
+        return Response(MasterFuelRecordSerializer(record).data, status=201)
+
+    @action(detail=True, methods=['patch', 'put', 'delete'],
+            url_path='fuel_records/(?P<record_id>[^/.]+)')
+    def fuel_record_detail(self, request, pk=None, record_id=None):
+        """Изменение/удаление заправки мастера."""
+        master = self.get_object()
+        record = get_object_or_404(MasterFuelRecord, id=record_id, master=master)
+        if not self._can_edit_fuel(request.user, master):
+            return Response({'error': 'Недостаточно прав'}, status=403)
+        if request.method == 'DELETE':
+            record.delete()
+            return Response({'ok': True})
+        serializer = MasterFuelRecordSerializer(record, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+
+    # ══════════════════ Печать отчёта по пробегу и топливу ══════════════════
+    @staticmethod
+    def _report_period(request):
+        """Период печати: day | week | month (календарный месяц) + опорная дата."""
+        from django.utils.dateparse import parse_date
+        import calendar as _calendar
+
+        period = (request.query_params.get('period') or 'week').strip()
+        anchor = parse_date(request.query_params.get('date') or '') or timezone.localdate()
+        if period == 'day':
+            return anchor, anchor, 'За день'
+        if period == 'month':
+            first = anchor.replace(day=1)
+            last_day = _calendar.monthrange(anchor.year, anchor.month)[1]
+            last = anchor.replace(day=last_day)
+            today = timezone.localdate()
+            if last > today:
+                last = today
+            label = f'Месяц ({anchor.strftime("%m.%Y")})'
+            return first, last, label
+        return anchor - timedelta(days=6), anchor, 'Неделя (7 дней)'
+
+    @action(detail=True, methods=['get'], url_path='mileage/print')
+    def mileage_print(self, request, pk=None):
+        """Печатная форма: пробег, топливо, одометр, GPS-маяки, заправки."""
+        from html import escape
+        from django.http import HttpResponse
+        from .models import MasterDailyMileage
+        from .shift_service import working_km as _working_km, master_schedule
+
+        master = self.get_object()
+        d_from, d_to, period_label = self._report_period(request)
+
+        cons = float(master.fuel_consumption or 0)
+        price = float(master.fuel_price or 0)
+        wk = _working_km(master, d_from, d_to, per_day=True)
+        per_day_work = wk.get('per_day') or {}
+        all_time = wk['all_time']
+        work_km = wk['work_km']
+        all_km = wk['all_km']
+        billable_km = wk['billable_km']
+
+        # ── Пробег по дням (GPS-маяк / приложение) ──
+        days = {}
+        for r in MasterDailyMileage.objects.filter(
+            master=master, date__gte=d_from, date__lte=d_to
+        ).order_by('date'):
+            days[r.date] = {
+                'date': r.date,
+                'traccar_km': round(float(r.distance_km or 0), 2),
+                'app_km': round(float(r.app_distance_km or 0), 2),
+                'work_km': round(float(per_day_work.get(r.date.isoformat(), 0)), 2),
+                'points': r.points_count or 0,
+                'odo_start': None,
+                'odo_end': None,
+                'odo_km': 0.0,
+                'shift_gps_km': 0.0,
+                'auto_closed': False,
+                'fuel_liters': 0.0,
+                'fuel_cost': 0.0,
+                'filled_liters': 0.0,
+            }
+
+        # ── Смены: одометр мастера и GPS за смену ──
+        shifts = WorkShift.objects.filter(
+            user=master.user, started_at__date__range=(d_from, d_to)
+        ).order_by('started_at')
+        odo_total = 0.0
+        shift_gps_total = 0.0
+        odo_start_first = None
+        odo_end_last = None
+        odo_shifts = 0
+        for s in shifts:
+            d = timezone.localtime(s.started_at).date()
+            row = days.setdefault(d, {
+                'date': d, 'traccar_km': 0.0, 'app_km': 0.0, 'work_km': 0.0, 'points': 0,
+                'odo_start': None, 'odo_end': None, 'odo_km': 0.0, 'shift_gps_km': 0.0,
+                'auto_closed': False, 'fuel_liters': 0.0, 'fuel_cost': 0.0,
+                'filled_liters': 0.0,
+            })
+            if s.odometer_start is not None:
+                row['odo_start'] = s.odometer_start if row['odo_start'] is None else row['odo_start']
+                if odo_start_first is None:
+                    odo_start_first = s.odometer_start
+            if s.odometer_end is not None:
+                row['odo_end'] = s.odometer_end
+                odo_end_last = s.odometer_end
+                odo_shifts += 1
+            row['odo_km'] = round(float(row['odo_km']) + float(s.odometer_km or 0), 1)
+            row['shift_gps_km'] = round(float(row['shift_gps_km']) + float(s.gps_km or 0), 1)
+            row['auto_closed'] = row['auto_closed'] or bool(s.auto_closed)
+            if s.odometer_end is not None:
+                odo_total += float(s.odometer_km or 0)
+                shift_gps_total += float(s.gps_km or 0)
+
+        odo_total = round(odo_total, 1)
+        shift_gps_total = round(shift_gps_total, 1)
+        odo_diff = round(odo_total - shift_gps_total, 1)
+        odo_diff_percent = round(odo_diff / shift_gps_total * 100, 1) if shift_gps_total else None
+
+        # ── Расход топлива по норме ──
+        fuel_liters = round(billable_km * cons / 100.0, 2)
+        fuel_cost = round(fuel_liters * price, 2)
+        for row in days.values():
+            bill = float(row['traccar_km']) if all_time else float(row['work_km'])
+            row['fuel_liters'] = round(bill * cons / 100.0, 2)
+            row['fuel_cost'] = round(row['fuel_liters'] * price, 2)
+
+        # ── Заправки из журнала ──
+        fuel_records = list(MasterFuelRecord.objects.filter(
+            master=master, filled_at__gte=d_from, filled_at__lte=d_to
+        ).order_by('filled_at', 'id'))
+        filled_liters = round(sum(float(r.liters or 0) for r in fuel_records), 2)
+        filled_cost = round(sum(float(r.total_cost or 0) for r in fuel_records), 2)
+        for r in fuel_records:
+            row = days.setdefault(r.filled_at, {
+                'date': r.filled_at, 'traccar_km': 0.0, 'app_km': 0.0, 'work_km': 0.0,
+                'points': 0, 'odo_start': None, 'odo_end': None, 'odo_km': 0.0,
+                'shift_gps_km': 0.0, 'auto_closed': False, 'fuel_liters': 0.0,
+                'fuel_cost': 0.0, 'filled_liters': 0.0,
+            })
+            row['filled_liters'] = round(float(row['filled_liters']) + float(r.liters or 0), 2)
+
+        # ── Заявки за период (кратко) ──
+        from . import sla as sla_module
+        closed = Order.objects.filter(master=master, status__in=sla_module.DONE_STATUSES).filter(
+            Q(completed_at__date__range=(d_from, d_to)) |
+            Q(confirmed_at__date__range=(d_from, d_to))
+        )
+        closed_count = on_time = late = 0
+        for o in closed:
+            finished = o.confirmed_at or o.completed_at
+            if not finished or not (d_from <= timezone.localtime(finished).date() <= d_to):
+                continue
+            closed_count += 1
+            if o.sla_due_at:
+                if finished <= o.sla_due_at:
+                    on_time += 1
+                else:
+                    late += 1
+        on_time_percent = round(on_time / (on_time + late) * 100, 1) if (on_time + late) else None
+
+        # ── Печать ──
+        def _n(v, digits=1):
+            try:
+                return f'{float(v or 0):,.{digits}f}'.replace(',', ' ')
+            except (TypeError, ValueError):
+                return '0'
+
+        day_rows_html = ''
+        for d in sorted(days.keys()):
+            r = days[d]
+            odo_cell = '—'
+            if r['odo_start'] is not None or r['odo_end'] is not None:
+                odo_cell = (
+                    f"{_n(r['odo_start'], 0)} → {_n(r['odo_end'], 0)}"
+                    if r['odo_end'] is not None
+                    else f"{_n(r['odo_start'], 0)} → —"
+                )
+            day_rows_html += (
+                '<tr>'
+                f"<td>{d.strftime('%d.%m.%Y')}</td>"
+                f"<td class=\"num\">{_n(r['work_km'])}</td>"
+                f"<td class=\"num\">{_n(r['traccar_km'])}</td>"
+                f"<td class=\"num\">{_n(r['odo_km'])}</td>"
+                f"<td class=\"num\">{_n(r['shift_gps_km'])}</td>"
+                f"<td>{odo_cell}</td>"
+                f"<td class=\"num\">{_n(r['fuel_liters'], 2)}</td>"
+                f"<td class=\"num\">{_n(r['fuel_cost'], 0)}</td>"
+                f"<td class=\"num\">{_n(r['filled_liters'], 2) if r['filled_liters'] else '—'}</td>"
+                '</tr>'
+            )
+        if not day_rows_html:
+            day_rows_html = '<tr><td colspan="9" style="text-align:center;padding:14px;">Данных за период нет</td></tr>'
+
+        fuel_rows_html = ''
+        for r in fuel_records:
+            fuel_rows_html += (
+                '<tr>'
+                f"<td>{r.filled_at.strftime('%d.%m.%Y')}</td>"
+                f"<td>{escape(r.station or '—')}</td>"
+                f"<td>{escape(r.get_fuel_type_display())}</td>"
+                f"<td class=\"num\">{_n(r.liters, 2)}</td>"
+                f"<td class=\"num\">{_n(r.price_per_liter, 2)}</td>"
+                f"<td class=\"num\">{_n(r.total_cost, 0)}</td>"
+                f"<td class=\"num\">{_n(r.odometer, 0) if r.odometer else '—'}</td>"
+                f"<td>{escape(r.notes or '')}</td>"
+                '</tr>'
+            )
+        fuel_block = ''
+        if fuel_rows_html:
+            fuel_block = f'''
+  <h2>Заправки по журналу</h2>
+  <table>
+    <thead><tr>
+      <th style="width:80px;">Дата</th><th>АЗС</th><th style="width:110px;">Топливо</th>
+      <th style="width:70px;">Литры</th><th style="width:80px;">Цена, ₽/л</th>
+      <th style="width:90px;">Сумма, ₽</th><th style="width:100px;">Одометр</th><th>Примечание</th>
+    </tr></thead>
+    <tbody>{fuel_rows_html}</tbody>
+  </table>
+  <div class="totals">Заправлено по журналу: <b>{_n(filled_liters, 2)} л</b> на сумму <b>{_n(filled_cost, 0)} ₽</b></div>
+'''
+        else:
+            fuel_block = ('<h2>Заправки по журналу</h2>'
+                          '<div class="muted">Записей о заправках за период нет '
+                          '(вносятся в карточке мастера, раздел «Заправки»).</div>')
+
+        try:
+            sched_text = master_schedule(master).get('text') or '—'
+        except Exception:
+            sched_text = '—'
+
+        master_name = escape(master.user.get_full_name() or master.user.username)
+        odo_range = '—'
+        if odo_start_first is not None and odo_end_last is not None:
+            odo_range = f'{_n(odo_start_first, 0)} → {_n(odo_end_last, 0)} км'
+        odo_diff_percent_text = f' ({_n(odo_diff_percent)}%)' if odo_diff_percent is not None else ''
+        on_time_percent_text = f' ({_n(on_time_percent)}%)' if on_time_percent is not None else ''
+
+        html = f'''<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Пробег и топливо — {master_name}</title>
+<style>
+  @page {{ size: A4 landscape; margin: 10mm; }}
+  body {{ font-family: 'Times New Roman', Times, serif; font-size: 13px; color: #000; }}
+  h1 {{ font-size: 18px; margin: 0 0 4px; }}
+  h2 {{ font-size: 15px; margin: 16px 0 6px; }}
+  .sub {{ font-size: 13px; margin-bottom: 10px; color: #333; }}
+  .info {{ margin-bottom: 10px; font-size: 13px; line-height: 1.5; }}
+  table {{ width: 100%; border-collapse: collapse; }}
+  th, td {{ border: 1px solid #000; padding: 4px 6px; }}
+  th {{ background: #f0f0f0; font-size: 12px; }}
+  .num {{ text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }}
+  .totals {{ margin-top: 10px; font-size: 13px; }}
+  .muted {{ font-size: 12px; color: #555; }}
+  .signs {{ margin-top: 26px; display: flex; justify-content: space-between; font-size: 13px; }}
+  .signs .sig {{ width: 45%; }}
+  .line {{ border-bottom: 1px solid #000; display: inline-block; min-width: 180px; }}
+  @media print {{ .no-print {{ display: none; }} }}
+  .print-btn {{ margin-top: 16px; }}
+</style>
+</head>
+<body>
+  <h1>Отчёт по пробегу, топливу и одометру мастера</h1>
+  <div class="sub">Период: {d_from.strftime('%d.%m.%Y')} — {d_to.strftime('%d.%m.%Y')} ({period_label}) · сформировано {timezone.localtime().strftime('%d.%m.%Y %H:%M')}</div>
+  <div class="info">
+    <b>Мастер:</b> {master_name} · <b>Район:</b> {escape(master.region.name if master.region else '—')} · <b>Телефон:</b> {escape(master.phone or '—')}<br/>
+    <b>Автомобиль:</b> {escape(master.vehicle_name or '—')} · <b>Топливо:</b> {escape(master.get_fuel_type_display())},
+    норма {_n(cons, 2)} л/100 км · цена {_n(price, 2)} ₽/л ·
+    учёт: {'весь пробег (от дома до дома)' if all_time else 'только в рабочее время'}<br/>
+    <b>График работы:</b> {escape(sched_text)}
+  </div>
+
+  <table>
+    <thead><tr>
+      <th>Показатель</th><th style="width:170px;">Значение</th><th>Показатель</th><th style="width:170px;">Значение</th>
+    </tr></thead>
+    <tbody>
+      <tr>
+        <td>Пробег в рабочее время</td><td class="num"><b>{_n(work_km)} км</b></td>
+        <td>Пробег по GPS-маяку (за всё время)</td><td class="num"><b>{_n(all_km)} км</b></td>
+      </tr>
+      <tr>
+        <td>Пробег к учёту для топлива</td><td class="num"><b>{_n(billable_km)} км</b></td>
+        <td>Расход по норме ({_n(cons, 2)} л/100 км)</td><td class="num"><b>{_n(fuel_liters, 2)} л</b></td>
+      </tr>
+      <tr>
+        <td>Стоимость топлива по норме</td><td class="num"><b>{_n(fuel_cost, 0)} ₽</b></td>
+        <td>Заправлено по журналу</td><td class="num"><b>{_n(filled_liters, 2)} л / {_n(filled_cost, 0)} ₽</b></td>
+      </tr>
+      <tr>
+        <td>Одометр автомобиля (по сменам)</td><td class="num"><b>{_n(odo_total)} км</b></td>
+        <td>Пробег по GPS за смены</td><td class="num"><b>{_n(shift_gps_total)} км</b></td>
+      </tr>
+      <tr>
+        <td>Расхождение одометр / GPS</td>
+        <td class="num"><b>{_n(odo_diff)} км{odo_diff_percent_text}</b></td>
+        <td>Показания одометра на начало / конец периода</td><td class="num"><b>{odo_range}</b></td>
+      </tr>
+      <tr>
+        <td>Закрыто заявок за период</td><td class="num"><b>{closed_count}</b></td>
+        <td>В срок / с опозданием</td>
+        <td class="num"><b>{on_time} / {late}{on_time_percent_text}</b></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Пробег и топливо по дням</h2>
+  <table>
+    <thead><tr>
+      <th style="width:85px;">Дата</th>
+      <th>В раб. время, км</th>
+      <th>GPS-маяк, км</th>
+      <th>Одометр, км</th>
+      <th>GPS за смены, км</th>
+      <th style="width:150px;">Одометр: начало → конец</th>
+      <th>Топливо норма, л</th>
+      <th>Стоимость норма, ₽</th>
+      <th>Заправлено, л</th>
+    </tr></thead>
+    <tbody>{day_rows_html}</tbody>
+  </table>
+  <div class="totals">
+    <b>Итого:</b> в рабочее время {_n(work_km)} км · по GPS-маяку {_n(all_km)} км ·
+    одометр {_n(odo_total)} км · GPS за смены {_n(shift_gps_total)} км ·
+    топливо по норме {_n(fuel_liters, 2)} л / {_n(fuel_cost, 0)} ₽
+  </div>
+  {fuel_block}
+  <div class="muted" style="margin-top:10px;">
+    Пробег «в рабочее время» считается по графику мастера, «GPS-маяк» — по данным трекера,
+    «одометр» — по показаниям, которые мастер вводит при открытии и закрытии смены.
+  </div>
+
+  <div class="signs">
+    <div class="sig">Мастер: <span class="line"></span> / {master_name} /</div>
+    <div class="sig">Проверил (бухгалтер / руководитель): <span class="line"></span></div>
+  </div>
+
+  <div class="no-print print-btn">
+    <button onclick="window.print()" style="padding:10px 20px;font-size:14px;cursor:pointer;">🖨 Печать отчёта</button>
+  </div>
+</body>
+</html>'''
+        return HttpResponse(html, content_type='text/html; charset=utf-8')
 
     @action(detail=True, methods=['post'])
     def report_location(self, request, pk=None):
@@ -823,6 +1227,14 @@ class MasterViewSet(viewsets.ModelViewSet):
             if shift_gps_km else None
         )
 
+        # ── Заправки по журналу за период (вносит мастер/бухгалтер) ──
+        fuel_rec_agg = MasterFuelRecord.objects.filter(
+            master=master, filled_at__gte=d_from, filled_at__lte=d_to,
+        ).aggregate(liters=Sum('liters'), cost=Sum('total_cost'), cnt=Count('id'))
+        fuel_filled_liters = round(float(fuel_rec_agg['liters'] or 0), 2)
+        fuel_filled_cost = round(float(fuel_rec_agg['cost'] or 0), 2)
+        fuel_records_count = fuel_rec_agg['cnt'] or 0
+
         closed_count = len(closed)
         return Response({
             'master_id': master.id,
@@ -869,6 +1281,10 @@ class MasterViewSet(viewsets.ModelViewSet):
             'shift_gps_km': shift_gps_km,
             'odometer_diff_km': odometer_diff_km,
             'odometer_diff_percent': odometer_diff_percent,
+            # Заправки по журналу мастера за период
+            'fuel_filled_liters': fuel_filled_liters,
+            'fuel_filled_cost': fuel_filled_cost,
+            'fuel_records_count': fuel_records_count,
         })
 
     @action(detail=True, methods=['get'])
