@@ -39,6 +39,14 @@ def _start_sla_reminder_loop():
                 if ctrl['sent']:
                     print(f'[Контроль] Напоминаний: {ctrl["sent"]} '
                           f'(получателей: {ctrl["recipients"]})')
+                # Смены: авто-закрытие вечером и утреннее напоминание открыть смену
+                from main import shift_service
+                closed = shift_service.auto_close_shifts()
+                if closed:
+                    print(f'[Смена] Авто-закрыто смен: {len(closed)}')
+                rem = shift_service.send_shift_reminders()
+                if rem.get('sent'):
+                    print(f'[Смена] Напоминаний открыть смену: {rem["sent"]}')
             except Exception as e:
                 print('[SLA] Ошибка напоминаний:', e)
             time.sleep(300)

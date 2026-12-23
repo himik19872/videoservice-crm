@@ -79,13 +79,28 @@ function AppStack() {
   const [morning, setMorning] = React.useState<any>(null);
   const [morningLoading, setMorningLoading] = React.useState(false);
   const [shiftOdo, setShiftOdo] = React.useState('');
+  const [prevOdo, setPrevOdo] = React.useState('');
   const [shiftSaving, setShiftSaving] = React.useState(false);
   const [shiftResult, setShiftResult] = React.useState<any>(null);
 
   const checkShift = async () => {
     try {
       const res = await api.get('/users/me/');
-      setShiftActive(res.data?.profile?.is_on_shift || false);
+      const onShift = res.data?.profile?.is_on_shift || false;
+      setShiftActive(onShift);
+      // Утром принудительно напоминаем открыть смену: если есть заявки на сегодня — сразу «Доброе утро»
+      const role = res.data?.role;
+      if (!onShift && (role === 'master' || role === 'installer')) {
+        try {
+          const m = await api.get('/shifts/morning/');
+          if ((m.data?.orders_today || 0) > 0 || m.data?.pending_odometer) {
+            setMorning(m.data);
+            setShiftOdo('');
+            setPrevOdo('');
+            setShiftModal('start');
+          }
+        } catch {}
+      }
     } catch {}
   };
   React.useEffect(() => { checkShift(); }, []);
@@ -99,6 +114,7 @@ function AppStack() {
       return;
     }
     setShiftOdo('');
+    setPrevOdo('');
     setShiftModal('start');
     setMorning(null);
     setMorningLoading(true);
@@ -114,6 +130,7 @@ function AppStack() {
   /** Кнопка в шапке: если смена открыта — показать итоги и закрыть, иначе — «Доброе утро» */
   const toggleShift = async () => {
     setShiftOdo('');
+    setPrevOdo('');
     if (shiftActive) {
       setShiftModal('end');
       return;
@@ -138,9 +155,25 @@ function AppStack() {
       Alert.alert('Проверьте пробег', 'Введите число — показания одометра в км');
       return;
     }
+    const body: any = {};
+    // Прошлая смена без конечного пробега — сначала вводим его
+    if (morning?.pending_odometer) {
+      const prevRaw = prevOdo.trim().replace(',', '.');
+      if (!prevRaw || isNaN(Number(prevRaw))) {
+        Alert.alert(
+          'Нужен пробег за прошлую смену',
+          'Введите показание одометра на конец прошлой смены — без этого смену открыть нельзя.',
+        );
+        return;
+      }
+      if (Number(prevRaw) < Number(morning.pending_odometer.odometer_start || 0)) {
+        Alert.alert('Проверьте пробег', 'Пробег на конец смены не может быть меньше начального.');
+        return;
+      }
+      body.prev_odometer_end = Number(prevRaw);
+    }
     setShiftSaving(true);
     try {
-      const body: any = {};
       if (raw) body.odometer_start = Number(raw);
       const res = await api.post('/shifts/start/', body);
       setShiftActive(true);
@@ -442,6 +475,32 @@ function AppStack() {
                     </Text>
                   )}
 
+                  {morning?.pending_odometer && (
+                    <View style={{
+                      marginTop: 12, padding: 10, borderRadius: 10,
+                      backgroundColor: '#fff2e8', borderWidth: 1, borderColor: '#ffbb96',
+                    }}>
+                      <Text style={{ fontWeight: '700', color: '#ad4e00', fontSize: 13 }}>
+                        ⚠️ Прошлая смена ({morning.pending_odometer.date_display}) без конечного пробега
+                      </Text>
+                      <Text style={{ fontSize: 12, color: '#ad4e00', marginTop: 2 }}>
+                        Вчера начало было {Number(morning.pending_odometer.odometer_start).toLocaleString('ru-RU')} км.
+                        Введите показание одометра на конец той смены — без этого новую смену открыть нельзя.
+                      </Text>
+                      <TextInput
+                        style={[styles.modalInput, {
+                          borderColor: theme.border, color: theme.text,
+                          backgroundColor: theme.inputBg, marginTop: 8,
+                        }]}
+                        value={prevOdo}
+                        onChangeText={setPrevOdo}
+                        keyboardType="numeric"
+                        placeholder={`Больше ${Math.round(Number(morning.pending_odometer.odometer_start || 0))}`}
+                        placeholderTextColor={theme.textTertiary}
+                      />
+                    </View>
+                  )}
+
                   <Text style={styles.modalLabel}>Пробег по одометру на старте (км)</Text>
                   <TextInput
                     style={[styles.modalInput, { borderColor: theme.border, color: theme.text, backgroundColor: theme.inputBg }]}
@@ -463,7 +522,13 @@ function AppStack() {
                       <Text style={styles.modalBtnText}>Отмена</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
-                      style={[styles.modalBtn, { backgroundColor: '#52c41a', flex: 1 }]}
+                      style={[
+                        styles.modalBtn,
+                        {
+                          backgroundColor: (morning?.pending_odometer && !prevOdo.trim()) ? '#a0d911' : '#52c41a',
+                          flex: 1,
+                        },
+                      ]}
                       onPress={submitStartShift}
                       disabled={shiftSaving}
                     >

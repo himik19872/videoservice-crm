@@ -285,6 +285,11 @@ class MasterViewSet(viewsets.ModelViewSet):
                     round(float(s.odometer_km or 0) - float(s.gps_km or 0), 1)
                     if s.odometer_end is not None else None
                 ),
+                'auto_closed': bool(s.auto_closed),
+                'auto_closed_at': s.auto_closed_at.isoformat() if s.auto_closed_at else None,
+                'odometer_missing': bool(
+                    s.odometer_start is not None and s.odometer_end is None
+                ),
                 'total_cost': float(s.total_cost or 0),
             }
 
@@ -5835,11 +5840,26 @@ class WorkShiftViewSet(viewsets.ModelViewSet):
             'cash_count': cash_count,
             'rating': self._master_rating(master),
             'orders': orders,
+            # Прошлая смена без конечного пробега — надо спросить у мастера
+            'pending_odometer': self._pending_odometer_info(user),
         }
+
+    @staticmethod
+    def _pending_odometer_info(user):
+        try:
+            from .shift_service import pending_odometer_info
+            return pending_odometer_info(user)
+        except Exception:
+            return None
 
     @action(detail=False, methods=['get'])
     def morning(self, request):
         """Сводка перед открытием смены — «Доброе утро»."""
+        try:
+            from .shift_service import auto_close_shifts
+            auto_close_shifts(user=request.user)
+        except Exception:
+            pass
         _heal_shift_flag(request.user)
         return Response(self._morning_summary(request.user))
 
@@ -5851,10 +5871,41 @@ class WorkShiftViewSet(viewsets.ModelViewSet):
             UserProfile.objects.create(user=request.user, role='master')
             profile = request.user.profile
         # Сначала лечим рассинхрон (флаг без смены / смена без флага)
+        try:
+            from .shift_service import auto_close_shifts
+            auto_close_shifts(user=request.user)
+        except Exception:
+            pass
         _heal_shift_flag(request.user)
         profile = request.user.profile
         if profile.is_on_shift:
             return Response({'error': 'Смена уже начата'}, status=400)
+
+        # Прошлая смена осталась без конечного пробега одометра — просим ввести
+        pending = self._pending_odometer_info(request.user)
+        if pending:
+            prev_raw = request.data.get('prev_odometer_end')
+            if prev_raw in (None, ''):
+                return Response({
+                    'error': (
+                        f"В прошлой смене ({pending['date_display']}) не указан пробег на конец смены. "
+                        'Введите показание одометра, чтобы открыть смену.'
+                    ),
+                    'need_prev_odometer': True,
+                    'pending_odometer': pending,
+                }, status=400)
+            try:
+                prev_value = self._parse_odometer(prev_raw)
+            except ValueError:
+                return Response({'error': 'Некорректный пробег одометра за прошлую смену'}, status=400)
+            from .shift_service import apply_pending_odometer
+            _, err = apply_pending_odometer(request.user, prev_value)
+            if err:
+                return Response({
+                    'error': err,
+                    'need_prev_odometer': True,
+                    'pending_odometer': pending,
+                }, status=400)
 
         try:
             odometer_start = self._parse_odometer(request.data.get('odometer_start'))
@@ -5931,49 +5982,12 @@ class WorkShiftViewSet(viewsets.ModelViewSet):
 
         now = timezone.now()
         master = getattr(request.user, 'master_profile', None)
-        shift.ended_at = now
-        shift.is_active = False
-
-        if master:
-            orders = Order.objects.filter(master=master)
-            done_qs = orders.filter(status__in=sla_module.DONE_STATUSES).filter(
-                Q(completed_at__gte=shift.started_at, completed_at__lte=now) |
-                Q(confirmed_at__gte=shift.started_at, confirmed_at__lte=now)
-            )
-            touched = orders.filter(updated_at__gte=shift.started_at, updated_at__lte=now)
-            if not touched.exists():
-                touched = done_qs
-            shift.orders_total = touched.count()
-            shift.orders_completed = done_qs.count()
-            shift.total_cost = done_qs.aggregate(s=Sum('cost'))['s'] or 0
-            shift.orders_postponed = orders.filter(
-                postponed_at__gte=shift.started_at, postponed_at__lte=now
-            ).count()
-            shift.orders_not_done = orders.filter(status__in=sla_module.ACTIVE_STATUSES).count()
-            shift.gps_km = self._gps_km_for_period(master, shift.started_at, now)
-        else:
-            orders = Order.objects.filter(confirmed_by=request.user, updated_at__gte=shift.started_at, updated_at__lte=now)
-            shift.orders_total = orders.count()
-            shift.orders_completed = orders.filter(status__in=['completed', 'confirmed']).count()
-            shift.total_cost = orders.aggregate(s=Sum('cost'))['s'] or 0
-
-        shift.total_mileage_km = shift.gps_km
-        if odometer_end is not None:
-            shift.odometer_end = odometer_end
-            if shift.odometer_start is not None:
-                shift.odometer_km = round(odometer_end - shift.odometer_start, 1)
-            else:
-                shift.odometer_km = 0
-        else:
-            # Конечный пробег не введён — считаем только по GPS
-            shift.odometer_km = 0
-
-        shift.hours_worked = round((now - shift.started_at).total_seconds() / 3600, 1)
-        shift.save()
+        from .shift_service import close_shift
+        close_shift(shift, odometer_end=odometer_end, ended_at=now)
 
         profile.is_on_shift = False
         profile.shift_started_at = None
-        profile.save()
+        profile.save(update_fields=['is_on_shift', 'shift_started_at'])
 
         data = WorkShiftSerializer(shift).data
         data['summary'] = {
@@ -5990,6 +6004,9 @@ class WorkShiftViewSet(viewsets.ModelViewSet):
             'has_tracker': bool(getattr(master, 'traccar_device', None)) if master else False,
             'rating': self._master_rating(master),
             'thanks': 'Спасибо за работу! Хорошего отдыха 👏',
+            'odometer_missing': bool(
+                shift.odometer_start is not None and shift.odometer_end is None
+            ),
         }
         return Response(data)
 
@@ -6345,6 +6362,11 @@ def _heal_shift_flag(user):
 @permission_classes([IsAuthenticated])
 def me_view(request):
     """Возвращает данные текущего пользователя"""
+    try:
+        from .shift_service import auto_close_shifts
+        auto_close_shifts(user=request.user)
+    except Exception:
+        pass
     _heal_shift_flag(request.user)
     return Response(UserSerializer(request.user).data)
 

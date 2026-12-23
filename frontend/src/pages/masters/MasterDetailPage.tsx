@@ -996,7 +996,11 @@ const MasterDetailPage: React.FC = () => {
                   />
                   {!hasEnd && (
                     <Text type="secondary" style={{ fontSize: 11 }}>
-                      {s.is_active ? 'введёт при закрытии смены' : 'не введён'}
+                      {s.is_active
+                        ? 'введёт при закрытии смены'
+                        : (s.auto_closed
+                          ? 'смена закрыта автоматически — мастер введёт пробег при открытии следующей'
+                          : 'не введён')}
                     </Text>
                   )}
                 </Col>
@@ -1035,9 +1039,18 @@ const MasterDetailPage: React.FC = () => {
                 render: (v: string) => dayjs(v).format('HH:mm'),
               },
               {
-                title: 'Закрыл', dataIndex: 'ended_at', key: 'end', width: 110,
+                title: 'Закрыл', dataIndex: 'ended_at', key: 'end', width: 130,
                 render: (v: string | null, r: any) => v
-                  ? dayjs(v).format('HH:mm')
+                  ? (
+                    <span>
+                      {dayjs(v).format('HH:mm')}
+                      {r.auto_closed && (
+                        <Tooltip title="Смена закрыта автоматически — мастер забыл закрыть вечером">
+                          <Tag color="orange" style={{ marginLeft: 4 }}>авто</Tag>
+                        </Tooltip>
+                      )}
+                    </span>
+                  )
                   : (r.is_active ? <Tag color="green">сейчас на смене</Tag> : '—'),
               },
               {

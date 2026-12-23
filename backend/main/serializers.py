@@ -1164,7 +1164,8 @@ class WorkShiftSerializer(serializers.ModelSerializer):
         fields = '__all__'
         read_only_fields = ['id', 'orders_total', 'orders_completed', 'total_cost',
                             'total_mileage_km', 'hours_worked', 'odometer_km',
-                            'gps_km', 'orders_postponed', 'orders_not_done']
+                            'gps_km', 'orders_postponed', 'orders_not_done',
+                            'auto_closed', 'auto_closed_at']
 
     def get_user_name(self, obj):
         return obj.user.get_full_name() or obj.user.username

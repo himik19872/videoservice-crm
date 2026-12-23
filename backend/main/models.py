@@ -405,6 +405,8 @@ class UserProfile(models.Model):
     phone = models.CharField(max_length=20, blank=True, verbose_name=_('Телефон'))
     is_on_shift = models.BooleanField(default=False, verbose_name=_('На смене'))
     shift_started_at = models.DateTimeField(null=True, blank=True, verbose_name=_('Смена начата'))
+    last_shift_reminder_at = models.DateTimeField(null=True, blank=True,
+        verbose_name=_('Напоминание об открытии смены отправлено'))
     # JSON-поле с персональными правами (переопределяет/расширяет базовые права роли)
     permissions = models.JSONField(default=dict, blank=True, verbose_name=_('Персональные права'))
     photo = models.ImageField(upload_to='users/', null=True, blank=True, verbose_name=_('Фото сотрудника'))
@@ -1159,6 +1161,9 @@ class WorkShift(models.Model):
     gps_km = models.FloatField(default=0, verbose_name=_('Пробег по GPS, км'))
     orders_postponed = models.PositiveIntegerField(default=0, verbose_name=_('Перенесено заявок'))
     orders_not_done = models.PositiveIntegerField(default=0, verbose_name=_('Не выполнено заявок'))
+    # Смена закрыта автоматически (мастер забыл закрыть вечером)
+    auto_closed = models.BooleanField(default=False, verbose_name=_('Закрыта автоматически'))
+    auto_closed_at = models.DateTimeField(null=True, blank=True, verbose_name=_('Когда закрыта автоматически'))
 
     class Meta:
         verbose_name = _('Рабочая смена')
