@@ -19,8 +19,93 @@ from django.utils import timezone
 
 AUTO_CLOSE_HOUR = 23      # после 23:00 смена закрывается автоматически
 AUTO_CLOSE_MINUTE = 0
-REMIND_FROM_HOUR = 9      # напоминания утром — с 09:00
+REMIND_FROM_HOUR = 9      # напоминания утром — с 09:00 (если у мастера нет своего графика)
 PENDING_ODOMETER_DAYS = 10  # сколько дней ждём «забытый» вечерний пробег
+DAY_SHORT = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
+
+
+def parse_work_days(value):
+    """'1,2,3,4,5' → [1,2,3,4,5] (1=Пн…7=Вс); пусто → None."""
+    days = []
+    for part in str(value or '').replace(' ', '').split(','):
+        if part.isdigit() and 1 <= int(part) <= 7 and int(part) not in days:
+            days.append(int(part))
+    return sorted(days) or None
+
+
+def days_label(days):
+    """[1,2,3,4,5] → 'Пн–Пт'."""
+    days = sorted(set(days or []))
+    if not days:
+        return ''
+    if len(days) == 7:
+        return 'Ежедневно'
+    parts, start, prev = [], days[0], days[0]
+    for d in days[1:]:
+        if d == prev + 1:
+            prev = d
+            continue
+        parts.append((start, prev))
+        start = prev = d
+    parts.append((start, prev))
+    out = []
+    for a, b in parts:
+        if a == b:
+            out.append(DAY_SHORT[a - 1])
+        elif b == a + 1:
+            out.append(f'{DAY_SHORT[a - 1]}, {DAY_SHORT[b - 1]}')
+        else:
+            out.append(f'{DAY_SHORT[a - 1]}–{DAY_SHORT[b - 1]}')
+    return ', '.join(out)
+
+
+def _valid_time(value):
+    try:
+        parts = str(value).strip().split(':')
+        h = int(parts[0])
+        m = int(parts[1]) if len(parts) > 1 else 0
+        if 0 <= h <= 23 and 0 <= m <= 59:
+            return f'{h:02d}:{m:02d}'
+    except (ValueError, IndexError, TypeError):
+        pass
+    return None
+
+
+def master_schedule(master):
+    """Предполагаемый график работы мастера.
+
+    Если у мастера не заданы свои дни/часы — берётся график из настроек системы
+    (по умолчанию Пн–Пт 09:00–18:00 — см. sla.get_config()).
+    """
+    from . import sla as sla_module
+    cfg = sla_module.get_config()
+    sys_days = sorted(d + 1 for d in cfg['workdays'])  # python 0..6 → 1..7
+    sys_start = cfg['start'].strftime('%H:%M')
+    sys_end = cfg['end'].strftime('%H:%M')
+
+    own_days = parse_work_days(getattr(master, 'work_days', '')) if master is not None else None
+    own_start = _valid_time(getattr(master, 'work_start', '')) if master is not None else None
+    own_end = _valid_time(getattr(master, 'work_end', '')) if master is not None else None
+
+    if master is not None and (own_days or own_start or own_end):
+        days = own_days or sys_days
+        start = own_start or sys_start
+        end = own_end or sys_end
+        source = 'master'
+    else:
+        days, start, end, source = sys_days, sys_start, sys_end, 'system'
+
+    if end <= start:  # кривой интервал — откатываемся на системный
+        start, end = sys_start, sys_end
+
+    return {
+        'days': days,
+        'days_label': days_label(days),
+        'start': start,
+        'end': end,
+        'source': source,
+        'text': f'{days_label(days)}, {start}–{end}',
+    }
 
 
 def _aware(day, hour, minute=0):
@@ -228,9 +313,10 @@ def send_shift_reminders(now=None):
 
     now = now or timezone.now()
     local_now = timezone.localtime(now)
-    if local_now.time() < dtime(REMIND_FROM_HOUR, 0):
+    if local_now.time() < dtime(6, 0):
         return {'sent': 0, 'skipped': 'too_early'}
     today = local_now.date()
+    weekday = local_now.isoweekday()  # 1=Пн … 7=Вс
 
     sent = 0
     profiles = (
@@ -243,6 +329,16 @@ def send_shift_reminders(now=None):
         if last and timezone.localtime(last).date() == today:
             continue
         user = profile.user
+        # Учитываем график работы мастера (свой или системный)
+        sched = master_schedule(getattr(user, 'master_profile', None))
+        if weekday not in sched['days']:
+            continue  # у мастера сегодня выходной
+        try:
+            hh, mm = map(int, sched['start'].split(':'))
+        except Exception:
+            hh, mm = REMIND_FROM_HOUR, 0
+        if local_now.time() < dtime(hh, mm):
+            continue  # рабочий день мастера ещё не начался
         orders_qs = Order.objects.filter(master__user=user, status__in=sla_module.ACTIVE_STATUSES)
         count = orders_qs.count()
         if not count:

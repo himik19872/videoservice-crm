@@ -5842,7 +5842,17 @@ class WorkShiftViewSet(viewsets.ModelViewSet):
             'orders': orders,
             # Прошлая смена без конечного пробега — надо спросить у мастера
             'pending_odometer': self._pending_odometer_info(user),
+            # Предполагаемый график работы мастера
+            'schedule': self._master_schedule_info(user),
         }
+
+    @staticmethod
+    def _master_schedule_info(user):
+        try:
+            from .shift_service import master_schedule
+            return master_schedule(getattr(user, 'master_profile', None))
+        except Exception:
+            return None
 
     @staticmethod
     def _pending_odometer_info(user):

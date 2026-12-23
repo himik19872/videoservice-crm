@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Typography, Card, Descriptions, Tag, Space, Button, Divider, Form, Input, Select, Switch, message, Spin, Popconfirm, Row, Col, Statistic, Table, Modal, InputNumber, Tabs, DatePicker, Avatar, Segmented, Tooltip } from 'antd';
+import { Typography, Card, Descriptions, Tag, Space, Button, Divider, Form, Input, Select, Switch, message, Spin, Popconfirm, Row, Col, Statistic, Table, Modal, InputNumber, Tabs, DatePicker, Avatar, Segmented, Tooltip, Checkbox, TimePicker } from 'antd';
 import { ArrowLeftOutlined, EditOutlined, DeleteOutlined, SaveOutlined, CloseOutlined, BarChartOutlined, ReloadOutlined, AimOutlined, ToolOutlined, ShopOutlined, ExportOutlined, ImportOutlined, CheckCircleOutlined, WarningOutlined, SendOutlined, QrcodeOutlined, KeyOutlined, UserOutlined } from '@ant-design/icons';
 import { QRCodeSVG } from 'qrcode.react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -241,6 +241,12 @@ const MasterDetailPage: React.FC = () => {
       fuel_consumption: Number((master as any).fuel_consumption ?? 8),
       fuel_type: (master as any).fuel_type || 'ai95',
       fuel_price: Number((master as any).fuel_price ?? 0),
+      work_days: ((master as any).work_days || '')
+        .split(',').filter(Boolean).map((d: string) => Number(d)),
+      work_start: (master as any).work_start
+        ? dayjs(`2020-01-01 ${(master as any).work_start}`) : null,
+      work_end: (master as any).work_end
+        ? dayjs(`2020-01-01 ${(master as any).work_end}`) : null,
     });
     setEditing(true);
   };
@@ -260,6 +266,9 @@ const MasterDetailPage: React.FC = () => {
         fuel_consumption: values.fuel_consumption ?? 8,
         fuel_type: values.fuel_type || 'ai95',
         fuel_price: values.fuel_price ?? 0,
+        work_days: (values.work_days || []).join(','),
+        work_start: values.work_start ? dayjs(values.work_start).format('HH:mm') : '',
+        work_end: values.work_end ? dayjs(values.work_end).format('HH:mm') : '',
       };
       if (values.password) {
         payload.password = values.password;
@@ -423,6 +432,18 @@ const MasterDetailPage: React.FC = () => {
                 <Descriptions.Item label="Доступен">
                   <Tag color={master.is_available ? 'green' : 'red'}>{master.is_available ? 'Да' : 'Нет'}</Tag>
                 </Descriptions.Item>
+                <Descriptions.Item label="График работы">
+                  {(master as any).work_schedule ? (
+                    <span>
+                      <Tag color={(master as any).work_schedule.source === 'master' ? 'purple' : 'default'}>
+                        🗓 {(master as any).work_schedule.text}
+                      </Tag>
+                      {(master as any).work_schedule.source === 'system' && (
+                        <Text type="secondary" style={{ fontSize: 11 }}>по графику системы</Text>
+                      )}
+                    </span>
+                  ) : '—'}
+                </Descriptions.Item>
                 <Descriptions.Item label="Дата регистрации">{dayjs(master.created_at).format('DD.MM.YYYY')}</Descriptions.Item>
               </Descriptions>
             ) : (
@@ -498,6 +519,31 @@ const MasterDetailPage: React.FC = () => {
                   <Col span={12}>
                     <Form.Item name="fuel_price" label="Цена топлива (₽/л)">
                       <InputNumber min={0} step={0.5} style={{ width: '100%' }} />
+                    </Form.Item>
+                  </Col>
+                </Row>
+                <Divider titlePlacement="start" style={{ fontSize: 12, margin: '8px 0' }}>🗓 График работы (предполагаемый)</Divider>
+                <Form.Item
+                  name="work_days"
+                  label="Рабочие дни"
+                  extra="Ничего не выбрано — по графику из настроек системы (по умолчанию Пн–Пт, 09:00–18:00)"
+                >
+                  <Checkbox.Group
+                    options={[
+                      { label: 'Пн', value: 1 }, { label: 'Вт', value: 2 }, { label: 'Ср', value: 3 },
+                      { label: 'Чт', value: 4 }, { label: 'Пт', value: 5 }, { label: 'Сб', value: 6 }, { label: 'Вс', value: 7 },
+                    ]}
+                  />
+                </Form.Item>
+                <Row gutter={16}>
+                  <Col span={12}>
+                    <Form.Item name="work_start" label="Начало работы">
+                      <TimePicker format="HH:mm" minuteStep={15} style={{ width: '100%' }} placeholder="09:00" />
+                    </Form.Item>
+                  </Col>
+                  <Col span={12}>
+                    <Form.Item name="work_end" label="Конец работы">
+                      <TimePicker format="HH:mm" minuteStep={15} style={{ width: '100%' }} placeholder="18:00" />
                     </Form.Item>
                   </Col>
                 </Row>

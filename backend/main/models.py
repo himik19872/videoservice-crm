@@ -444,6 +444,15 @@ class Master(models.Model):
     fuel_price = models.DecimalField(max_digits=8, decimal_places=2, default=0,
                                      verbose_name=_('Цена топлива (₽/л)'))
 
+    # Предполагаемый график работы мастера (пусто = по графику из настроек системы)
+    work_days = models.CharField(max_length=20, blank=True, default='',
+                                 verbose_name=_('Рабочие дни мастера (1=Пн … 7=Вс)'),
+                                 help_text='Например: 1,2,3,4,5. Пусто — по графику из настроек')
+    work_start = models.CharField(max_length=5, blank=True, default='',
+                                  verbose_name=_('Начало работы мастера (ЧЧ:ММ)'))
+    work_end = models.CharField(max_length=5, blank=True, default='',
+                                verbose_name=_('Конец работы мастера (ЧЧ:ММ)'))
+
     created_at = models.DateTimeField(auto_now_add=True, verbose_name=_('Дата регистрации'))
 
     class Meta:

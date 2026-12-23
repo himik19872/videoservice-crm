@@ -154,6 +154,7 @@ class MasterSerializer(serializers.ModelSerializer):
     )
     traccar_device = serializers.SerializerMethodField()
     fuel_type_display = serializers.CharField(source='get_fuel_type_display', read_only=True)
+    work_schedule = serializers.SerializerMethodField()
 
     class Meta:
         model = Master
@@ -162,8 +163,17 @@ class MasterSerializer(serializers.ModelSerializer):
             'first_name', 'last_name', 'email', 'region', 'region_id',
             'phone', 'is_available', 'created_at', 'traccar_device',
             'vehicle_name', 'fuel_consumption', 'fuel_type', 'fuel_type_display', 'fuel_price',
+            'work_days', 'work_start', 'work_end', 'work_schedule',
         ]
         read_only_fields = ['id', 'created_at']
+
+    def get_work_schedule(self, obj):
+        """Предполагаемый график работы (свой или из настроек системы)."""
+        try:
+            from .shift_service import master_schedule
+            return master_schedule(obj)
+        except Exception:
+            return None
 
     def get_traccar_device(self, obj):
         try:
