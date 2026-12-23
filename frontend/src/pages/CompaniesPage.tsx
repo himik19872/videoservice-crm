@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Typography, Card, Table, Button, Space, Modal, Form, Input, message, Tag, Popconfirm, Select } from 'antd';
-import { PlusOutlined, EditOutlined, DeleteOutlined, HomeOutlined, DollarOutlined } from '@ant-design/icons';
+import { Typography, Card, Table, Button, Space, Modal, Form, Input, message, Tag, Popconfirm, Select, Row, Col, Checkbox } from 'antd';
+import { PlusOutlined, EditOutlined, DeleteOutlined, HomeOutlined, DollarOutlined, ReloadOutlined } from '@ant-design/icons';
 import api from '../services/api';
 import { Link } from 'react-router-dom';
 import type { ManagementCompany, Tariff } from '../types';
@@ -17,12 +17,18 @@ const CompaniesPage: React.FC = () => {
   const [tariffModalOpen, setTariffModalOpen] = useState(false);
   const [tariffForm] = Form.useForm();
   const [selectedCompany, setSelectedCompany] = useState<ManagementCompany | null>(null);
+  // Поиск и фильтры
+  const [searchText, setSearchText] = useState('');
+  const [query, setQuery] = useState('');
+  const [filterPayment, setFilterPayment] = useState('');
+  const [onlyActive, setOnlyActive] = useState(false);
 
-  const fetchData = async () => {
+  const fetchData = async (search?: string) => {
     setLoading(true);
     try {
+      const q = search !== undefined ? search : query;
       const [cr, tr] = await Promise.all([
-        api.get('/management-companies/'),
+        api.get('/management-companies/', { params: q ? { search: q } : {} }),
         api.get('/tariffs/'),
       ]);
       setCompanies(cr.data.results || cr.data);
@@ -32,6 +38,19 @@ const CompaniesPage: React.FC = () => {
   };
 
   useEffect(() => { fetchData(); }, []);
+
+  const doSearch = (value: string) => {
+    const v = value.trim();
+    setQuery(v);
+    fetchData(v);
+  };
+
+  // Фильтры по способу оплаты и статусу — на уже загруженном списке
+  const visibleCompanies = companies.filter((c) => {
+    if (filterPayment && (c.payment_method || 'contract') !== filterPayment) return false;
+    if (onlyActive && c.is_active === false) return false;
+    return true;
+  });
 
   const openCreate = () => { setEditing(null); form.resetFields(); setModalOpen(true); };
   const openEdit = (rec: ManagementCompany) => { setEditing(rec); form.setFieldsValue(rec); setModalOpen(true); };
@@ -105,7 +124,15 @@ const CompaniesPage: React.FC = () => {
 
   const columns = [
     { title: 'Название', dataIndex: 'name', key: 'name', width: 220, ellipsis: true,
-      render: (n: string, rec: ManagementCompany) => <Link to={`/management-companies/${rec.id}`}>{n}</Link> },
+      render: (n: string, rec: ManagementCompany) => (
+        <span>
+          <Link to={`/management-companies/${rec.id}`}>{n}</Link>
+          {rec.short_name && rec.short_name !== n ? (
+            <div style={{ fontSize: 11, color: '#8c8c8c' }}>{rec.short_name}</div>
+          ) : null}
+          {rec.is_active === false && <Tag color="red" style={{ marginLeft: 6 }}>снята с обслуживания</Tag>}
+        </span>
+      ) },
     { title: 'Оплата', dataIndex: 'payment_method_display', key: 'pm', width: 140,
       render: (v: string, rec: ManagementCompany) => v ? <Tag color={paymentColors[rec.payment_method || ''] || 'default'}>{v}</Tag> : <Tag>По договору</Tag>
     },
@@ -139,14 +166,59 @@ const CompaniesPage: React.FC = () => {
         </Space>
       </Space>
 
+      <Card size="small" style={{ marginBottom: 12 }}>
+        <Row gutter={[12, 12]} align="middle">
+          <Col xs={24} md={10}>
+            <Input.Search
+              placeholder="Поиск: название, ИНН, телефон, адрес дома..."
+              value={searchText}
+              onChange={(e) => {
+                setSearchText(e.target.value);
+                if (!e.target.value) doSearch('');
+              }}
+              onSearch={(v) => doSearch(v)}
+              allowClear
+              enterButton
+              loading={loading}
+            />
+          </Col>
+          <Col xs={12} md={5}>
+            <Select
+              style={{ width: '100%' }}
+              allowClear
+              placeholder="Способ оплаты"
+              value={filterPayment || undefined}
+              onChange={(v) => setFilterPayment(v || '')}
+              options={[
+                { value: 'contract', label: 'По договору с УК/ТСЖ' },
+                { value: 'erc', label: 'Через ЕРЦ' },
+                { value: 'mixed', label: 'Смешанная' },
+              ]}
+            />
+          </Col>
+          <Col xs={12} md={4}>
+            <Checkbox checked={onlyActive} onChange={(e) => setOnlyActive(e.target.checked)}>
+              Только действующие
+            </Checkbox>
+          </Col>
+          <Col xs={24} md={5}>
+            <Space>
+              <Text type="secondary">Найдено: {visibleCompanies.length} из {companies.length}</Text>
+              <Button icon={<ReloadOutlined />} onClick={() => doSearch(query)} loading={loading} />
+            </Space>
+          </Col>
+        </Row>
+      </Card>
+
       <Card>
         <Table
           columns={columns}
-          dataSource={companies}
+          dataSource={visibleCompanies}
           rowKey="id"
           loading={loading}
           pagination={{ pageSize: 20, showSizeChanger: true }}
           size="small"
+          locale={{ emptyText: query ? 'Ничего не найдено по запросу' : 'Список пуст' }}
           expandable={{
             expandedRowRender,
             rowExpandable: (rec) => (rec.clients_count || 0) > 0,

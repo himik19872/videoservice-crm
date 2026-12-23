@@ -9129,8 +9129,17 @@ class ManagementCompanyViewSet(viewsets.ModelViewSet):
     queryset = ManagementCompany.objects.all()
     serializer_class = ManagementCompanySerializer
     filter_backends = [filters.SearchFilter]
-    search_fields = ['name', 'short_name', 'inn']
+    search_fields = ['name', 'short_name', 'inn', 'phone', 'email', 'notes',
+                     # поиск по адресу дома: находится УК по улице/деревне
+                     'buildings_list__city', 'buildings_list__street_name']
     pagination_class = None  # все 49 компаний сразу
+
+    def filter_queryset(self, queryset):
+        qs = super().filter_queryset(queryset)
+        # поиск по домам даёт дубли — убираем их
+        if self.request.query_params.get('search'):
+            qs = qs.distinct()
+        return qs
 
     @action(detail=False, methods=['get'])
     def lookup_inn(self, request):

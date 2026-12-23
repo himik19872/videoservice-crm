@@ -74,7 +74,10 @@ export interface ManagementCompany {
   payment_method?: string;
   payment_method_display?: string;
   notes?: string;
+  is_active?: boolean;
   clients_count?: number;
+  buildings_count?: number;
+  apartments_count?: number;
 }
 
 export interface Tariff {
