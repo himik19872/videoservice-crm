@@ -226,6 +226,15 @@ const ProfileScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
         </TouchableOpacity>
       )}
 
+      {(user as any)?.master_profile?.id ? (
+        <TouchableOpacity
+          style={[styles.photoBtn, { borderColor: theme.primary, backgroundColor: theme.chipBg }]}
+          onPress={() => navigation.navigate('Fuel')}
+        >
+          <Text style={{ color: theme.primary, fontWeight: '700' }}>⛽ Мои заправки (топливо)</Text>
+        </TouchableOpacity>
+      ) : null}
+
       <Text style={[styles.hint, { color: theme.textTertiary }]}>
         Нажмите на фото, чтобы обновить его. Пароль меняет администратор.
       </Text>

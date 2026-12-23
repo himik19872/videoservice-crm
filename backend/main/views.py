@@ -361,6 +361,15 @@ class MasterViewSet(viewsets.ModelViewSet):
                 'total_liters': liters,
                 'total_cost': cost,
                 'items': MasterFuelRecordSerializer(rows, many=True).data,
+                # Норма и цена по умолчанию из карточки мастера (для формы в приложении)
+                'defaults': {
+                    'fuel_type': master.fuel_type,
+                    'fuel_type_display': master.get_fuel_type_display(),
+                    'fuel_price': float(master.fuel_price or 0),
+                    'fuel_consumption': float(master.fuel_consumption or 0),
+                    'vehicle_name': master.vehicle_name,
+                    'today': timezone.localdate().isoformat(),
+                },
             })
 
         if not self._can_edit_fuel(request.user, master):

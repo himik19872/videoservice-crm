@@ -413,6 +413,14 @@ const OrdersListScreen: React.FC<Props> = ({ navigation, isMaster, route }) => {
             <Text style={[styles.navChipText, { color: theme.textSecondary }]}>🔧 Мои</Text>
           </TouchableOpacity>
         ) : null}
+        {myMasterId ? (
+          <TouchableOpacity
+            style={[styles.navChip, { backgroundColor: theme.chipBg, borderColor: theme.border }]}
+            onPress={() => navigation.navigate('Fuel')}
+          >
+            <Text style={[styles.navChipText, { color: theme.textSecondary }]}>⛽ Заправки</Text>
+          </TouchableOpacity>
+        ) : null}
         <TouchableOpacity
           style={[styles.navChip, { backgroundColor: theme.chipBg, borderColor: theme.border }]}
           onPress={() => navigation.navigate('MasterZip')}
