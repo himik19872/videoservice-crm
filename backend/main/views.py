@@ -13,7 +13,7 @@ from django.db.models import Sum, Count
 from django.utils import timezone
 from django.shortcuts import get_object_or_404
 from django.http import HttpResponse
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 import threading
 import re
 from .models import Region, Master, Client, Equipment, Order, OrderHistory, Report, Building, TraccarSettings, TraccarDevice, SystemSettings, UserProfile, WorkShift, OrderMedia, PushToken, ClientCommentHistory
@@ -35,7 +35,7 @@ from .models import AsteriskSipPeer, AsteriskTrunk, AsteriskRoute, AsteriskIvr, 
 from .models import AsteriskVoicemail, AsteriskCallRecording
 from .models import BuildingEntrance, ManagementCompany, Tariff, PaymentRecord, BewardDevice, BuildingSystem, Apartment
 from .models import BuildingDuplicateIgnore
-from .models import MCContact, MCPayment, MCComment
+from .models import MCContact, MCPayment, MCComment, MCContract
 from .models import ReturnRequest, ReturnOrder, ReturnOrderItem
 from .models import AppVersion  # noqa
 from django.db.models import Q
@@ -63,7 +63,7 @@ from .serializers import AsteriskIvrSerializer, AsteriskIvrOptionSerializer
 from .serializers import AsteriskVoicemailSerializer, AsteriskCallRecordingSerializer
 from .serializers import BuildingEntranceSerializer, ManagementCompanySerializer, TariffSerializer, PaymentRecordSerializer, BewardDeviceSerializer
 from .serializers import BuildingSystemSerializer
-from .serializers import MCContactSerializer, MCPaymentSerializer, MCCommentSerializer
+from .serializers import MCContactSerializer, MCPaymentSerializer, MCCommentSerializer, MCContractSerializer
 from .serializers import ApartmentSerializer, ApartmentDetailSerializer
 from .serializers import AuditLogSerializer
 from .serializers import ReturnRequestSerializer, ReturnOrderSerializer, ReturnOrderItemSerializer
@@ -9204,6 +9204,40 @@ class BuildingEntranceViewSet(viewsets.ModelViewSet):
         return Response(result)
 
 
+MONTH_NAMES_RU = ['', 'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
+                  'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь']
+
+
+def _mc_can_manage_payments(user):
+    """Вносить начисления и оплаты УК/ТСЖ может только бухгалтер и руководство."""
+    if not getattr(user, 'is_authenticated', False):
+        return False
+    role = getattr(getattr(user, 'profile', None), 'role', '')
+    if role in ('accountant', 'admin', 'general_director', 'executive_director',
+                'tech_director'):
+        return True
+    if getattr(user, 'is_superuser', False):
+        return True
+    from .permissions import user_has
+    return user_has(user, 'payments_manage') or user_has(user, 'finance_export')
+
+
+def _mc_can_manage_contracts(user):
+    """Загружать/менять договоры может бухгалтер, руководство или право «УК: управление»."""
+    if _mc_can_manage_payments(user):
+        return True
+    from .permissions import user_has
+    return user_has(user, 'companies_manage')
+
+
+def _mc_can_view(user):
+    """Просмотр карточки УК."""
+    if _mc_can_manage_payments(user):
+        return True
+    from .permissions import user_has
+    return user_has(user, 'companies_view')
+
+
 class ManagementCompanyViewSet(viewsets.ModelViewSet):
     """Управляющие компании / ТСЖ"""
     queryset = ManagementCompany.objects.all()
@@ -9414,21 +9448,194 @@ class ManagementCompanyViewSet(viewsets.ModelViewSet):
         return Response(serializer.data, status=201)
 
     @action(detail=True, methods=['get', 'post'])
-    def payments(self, request, pk=None):
-        """Бухгалтерия: начисления и оплаты УК"""
+    def contracts(self, request, pk=None):
+        """Договоры обслуживания УК/ТСЖ (с файлом договора)."""
         company = self.get_object()
         if request.method == 'GET':
-            qs = MCPayment.objects.filter(management_company=company)
-            return Response(MCPaymentSerializer(qs, many=True).data)
-        # POST
-        serializer = MCPaymentSerializer(data=request.data)
+            if not _mc_can_view(request.user):
+                return Response({'error': 'Недостаточно прав'}, status=403)
+            qs = MCContract.objects.filter(management_company=company)
+            ctx = {'request': request}
+            return Response(MCContractSerializer(qs, many=True, context=ctx).data)
+        if not _mc_can_manage_contracts(request.user):
+            return Response({'error': 'Добавлять договоры может бухгалтер или руководитель'},
+                            status=403)
+        serializer = MCContractSerializer(data=request.data, context={'request': request})
         serializer.is_valid(raise_exception=True)
         serializer.save(management_company=company)
         return Response(serializer.data, status=201)
 
+    @action(detail=True, methods=['patch', 'put', 'delete'],
+            url_path='contracts/(?P<contract_id>[^/.]+)')
+    def contract_detail(self, request, pk=None, contract_id=None):
+        """Изменение/удаление договора обслуживания."""
+        company = self.get_object()
+        contract = get_object_or_404(MCContract, id=contract_id,
+                                     management_company=company)
+        if not _mc_can_manage_contracts(request.user):
+            return Response({'error': 'Изменять договоры может бухгалтер или руководитель'},
+                            status=403)
+        if request.method == 'DELETE':
+            contract.delete()
+            return Response({'ok': True})
+        serializer = MCContractSerializer(contract, data=request.data, partial=True,
+                                          context={'request': request})
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['get'])
+    def billing(self, request, pk=None):
+        """Начисления и оплаты по договорам: таблица «договор × месяц» за год."""
+        company = self.get_object()
+        if not _mc_can_view(request.user):
+            return Response({'error': 'Недостаточно прав'}, status=403)
+        today = timezone.localdate()
+        try:
+            year = int(request.query_params.get('year') or today.year)
+        except (TypeError, ValueError):
+            year = today.year
+
+        contracts = list(MCContract.objects.filter(management_company=company)
+                         .order_by('-is_active', 'title'))
+        pays = {}
+        for p in MCPayment.objects.filter(management_company=company,
+                                          period__year=year).select_related('contract'):
+            pays[(p.contract_id, p.period.month)] = p
+
+        rows = []
+        tot_charged = 0.0
+        tot_paid = 0.0
+        for c in contracts:
+            start_month = 1
+            if c.signed_at:
+                if c.signed_at.year > year:
+                    continue
+                if c.signed_at.year == year:
+                    start_month = c.signed_at.month
+            for m in range(start_month, 13):
+                if date(year, m, 1) > today.replace(day=1):
+                    break
+                p = pays.get((c.id, m))
+                charged = float(p.amount_charged) if p else float(c.monthly_amount or 0)
+                paid = float(p.amount_paid) if p else 0.0
+                rows.append({
+                    'key': f'{c.id}-{year}-{m:02d}',
+                    'contract_id': c.id,
+                    'contract_title': c.title,
+                    'service_type_display': c.get_service_type_display(),
+                    'period': f'{year}-{m:02d}',
+                    'period_label': f'{MONTH_NAMES_RU[m]} {year}',
+                    'charged': round(charged, 2),
+                    'paid': round(paid, 2),
+                    'debt': round(charged - paid, 2),
+                    'payment_id': p.id if p else None,
+                    'paid_at': p.paid_at.isoformat() if (p and p.paid_at) else '',
+                    'payment_method': p.payment_method if p else 'bank',
+                    'payment_method_display': (p.get_payment_method_display()
+                                               if p else 'Банковский перевод'),
+                    'document_number': p.document_number if p else '',
+                    'notes': p.notes if p else '',
+                    'is_confirmed': bool(p.is_confirmed) if p else False,
+                })
+                tot_charged += charged
+                tot_paid += paid
+
+        rows.sort(key=lambda r: (r['period'], r['contract_title']), reverse=True)
+        return Response({
+            'year': year,
+            'contracts': MCContractSerializer(contracts, many=True,
+                                              context={'request': request}).data,
+            'rows': rows,
+            'totals': {
+                'charged': round(tot_charged, 2),
+                'paid': round(tot_paid, 2),
+                'debt': round(tot_charged - tot_paid, 2),
+            },
+        })
+
+    @action(detail=True, methods=['get', 'post'])
+    def payments(self, request, pk=None):
+        """Начисления и оплаты УК по договорам. Вносит только бухгалтер."""
+        company = self.get_object()
+        qs = MCPayment.objects.filter(management_company=company).select_related('contract')
+        if request.method == 'GET':
+            if not _mc_can_view(request.user):
+                return Response({'error': 'Недостаточно прав'}, status=403)
+            return Response(MCPaymentSerializer(qs.order_by('-period'), many=True).data)
+
+        if not _mc_can_manage_payments(request.user):
+            return Response({'error': 'Вносить начисления и оплаты может только бухгалтер'},
+                            status=403)
+
+        data = request.data
+        period_raw = str(data.get('period') or '').strip()
+        period = None
+        try:
+            if len(period_raw) == 7:  # YYYY-MM
+                period = datetime.strptime(period_raw + '-01', '%Y-%m-%d').date()
+            elif period_raw:
+                period = datetime.strptime(period_raw[:10], '%Y-%m-%d').date()
+        except ValueError:
+            period = None
+        if not period:
+            return Response({'error': 'Укажите период (месяц)'}, status=400)
+
+        contract = None
+        contract_raw = data.get('contract') or data.get('contract_id')
+        if contract_raw:
+            contract = MCContract.objects.filter(id=contract_raw,
+                                                management_company=company).first()
+            if contract is None:
+                return Response({'error': 'Договор не найден'}, status=404)
+
+        paid_at = None
+        paid_raw = str(data.get('paid_at') or '').strip()
+        if paid_raw:
+            try:
+                paid_at = datetime.strptime(paid_raw[:10], '%Y-%m-%d').date()
+            except ValueError:
+                paid_at = None
+
+        def _num(value):
+            try:
+                return float(str(value).replace(',', '.').replace(' ', '')) if value not in (None, '') else 0.0
+            except (TypeError, ValueError):
+                return 0.0
+
+        amount_charged = _num(data.get('amount_charged'))
+        amount_paid = _num(data.get('amount_paid'))
+
+        payment = None
+        if contract is not None:
+            payment = qs.filter(contract=contract, period=period).first()
+        else:
+            payment = qs.filter(contract__isnull=True, period=period).first()
+        created = payment is None
+        if created:
+            payment = MCPayment(management_company=company, contract=contract,
+                                period=period)
+        payment.amount_charged = amount_charged
+        payment.amount_paid = amount_paid
+        payment.paid_at = paid_at
+        payment.payment_method = data.get('payment_method') or 'bank'
+        payment.document_number = str(data.get('document_number') or '').strip()[:100]
+        payment.notes = str(data.get('notes') or '').strip()
+        payment.created_by = request.user
+        if amount_paid > 0:
+            payment.is_confirmed = True
+            payment.confirmed_by = request.user
+            payment.confirmed_at = timezone.now()
+        payment.save()
+        serializer = MCPaymentSerializer(payment, context={'request': request})
+        return Response(serializer.data, status=201 if created else 200)
+
     @action(detail=True, methods=['post'])
     def confirm_payment(self, request, pk=None):
         """Бухгалтер подтверждает поступление оплаты"""
+        if not _mc_can_manage_payments(request.user):
+            return Response({'error': 'Подтверждать оплаты может только бухгалтер'},
+                            status=403)
         payment_id = request.data.get('payment_id')
         payment = get_object_or_404(MCPayment, id=payment_id, management_company_id=pk)
         payment.is_confirmed = True

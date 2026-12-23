@@ -16,7 +16,7 @@ from .models import CallLog
 from .models import AsteriskSipPeer, AsteriskTrunk, AsteriskRoute, AsteriskIvr, AsteriskIvrOption
 from .models import AsteriskVoicemail, AsteriskCallRecording
 from .models import BuildingEntrance, ManagementCompany, Tariff, PaymentRecord, BewardDevice, BuildingSystem
-from .models import MCContact, MCPayment, MCComment
+from .models import MCContact, MCPayment, MCComment, MCContract
 from .models import ReturnRequest, ReturnOrder, ReturnOrderItem
 
 
@@ -303,17 +303,53 @@ class MCContactSerializer(serializers.ModelSerializer):
         read_only_fields = ['created_at']
 
 
+class MCContractSerializer(serializers.ModelSerializer):
+    service_type_display = serializers.CharField(source='get_service_type_display', read_only=True)
+    file_url = serializers.SerializerMethodField()
+    payments_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = MCContract
+        fields = ['id', 'management_company', 'title', 'service_type', 'service_type_display',
+                  'number', 'signed_at', 'monthly_amount', 'file', 'file_url', 'notes',
+                  'is_active', 'created_at', 'payments_count']
+        read_only_fields = ['id', 'created_at', 'management_company', 'file_url', 'payments_count']
+
+    def get_file_url(self, obj):
+        if not obj.file:
+            return None
+        request = self.context.get('request')
+        try:
+            return request.build_absolute_uri(obj.file.url) if request else obj.file.url
+        except Exception:
+            return None
+
+    def get_payments_count(self, obj):
+        try:
+            return obj.payments.count()
+        except Exception:
+            return 0
+
+
 class MCPaymentSerializer(serializers.ModelSerializer):
     confirmed_by_name = serializers.SerializerMethodField()
+    contract_title = serializers.SerializerMethodField()
+    payment_method_display = serializers.CharField(source='get_payment_method_display', read_only=True)
 
     class Meta:
         model = MCPayment
-        fields = ['id', 'management_company', 'period', 'amount_charged', 'amount_paid',
-                  'is_confirmed', 'confirmed_by', 'confirmed_by_name', 'confirmed_at', 'notes', 'created_at']
+        fields = ['id', 'management_company', 'contract', 'contract_title', 'period',
+                  'amount_charged', 'amount_paid', 'paid_at', 'payment_method',
+                  'payment_method_display', 'document_number',
+                  'is_confirmed', 'confirmed_by', 'confirmed_by_name', 'confirmed_at',
+                  'notes', 'created_at']
         read_only_fields = ['created_at', 'confirmed_at']
 
     def get_confirmed_by_name(self, obj):
         return obj.confirmed_by.get_full_name() or obj.confirmed_by.username if obj.confirmed_by else None
+
+    def get_contract_title(self, obj):
+        return obj.contract.title if obj.contract_id else ''
 
 
 class MCCommentSerializer(serializers.ModelSerializer):

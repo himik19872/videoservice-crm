@@ -2,14 +2,17 @@ import React, { useState, useEffect } from 'react';
 import {
   Typography, Card, Descriptions, Tag, Space, Button, Divider, Table, List,
   message, Spin, Modal, Form, Input, InputNumber, Select, Popconfirm, Tabs, Alert, Image, Checkbox,
+  Upload, DatePicker,
 } from 'antd';
 import {
   ArrowLeftOutlined, PlusOutlined, EditOutlined, DeleteOutlined,
   PhoneOutlined, MailOutlined, DollarOutlined, CommentOutlined,
   HomeOutlined, StopOutlined, CheckCircleOutlined, FileAddOutlined,
+  UploadOutlined, PaperClipOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import api from '../services/api';
+import { useAuth } from '../contexts/AuthContext';
 import dayjs from 'dayjs';
 
 const { Title, Text, Paragraph } = Typography;
@@ -19,9 +22,27 @@ const COMMENT_TYPES: Record<string, string> = {
   request: 'Запрос', meeting: 'Встреча', note: 'Заметка',
 };
 
+const SERVICE_TYPES: { label: string; value: string }[] = [
+  { label: 'Домофон', value: 'intercom' },
+  { label: 'Видеонаблюдение', value: 'video' },
+  { label: 'Автоматика (ворота, шлагбаум)', value: 'gate' },
+  { label: 'Прочее', value: 'other' },
+];
+
+const PAYMENT_METHODS: { label: string; value: string }[] = [
+  { label: '🏦 Банковский перевод', value: 'bank' },
+  { label: '💵 Наличные', value: 'cash' },
+  { label: 'Другое', value: 'other' },
+];
+
 const CompanyDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const { user: currentUser } = useAuth();
+  const role = (currentUser as any)?.role || '';
+  // Вносить начисления/оплаты и менять договоры может бухгалтер или руководство
+  const canEditPayments = ['accountant', 'admin', 'general_director', 'executive_director',
+    'tech_director'].includes(role);
   const [company, setCompany] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
@@ -35,6 +56,9 @@ const CompanyDetailPage: React.FC = () => {
   const [tariffs, setTariffs] = useState<any[]>([]);
   const [estimates, setEstimates] = useState<any[]>([]);
   const [acts, setActs] = useState<any[]>([]);
+  const [contracts, setContracts] = useState<any[]>([]);
+  const [billing, setBilling] = useState<any>({ year: dayjs().year(), rows: [], totals: { charged: 0, paid: 0, debt: 0 } });
+  const [billingYear, setBillingYear] = useState<number>(dayjs().year());
 
   // Модалки
   const [editOpen, setEditOpen] = useState(false);
@@ -45,8 +69,23 @@ const CompanyDetailPage: React.FC = () => {
   const [terminateOpen, setTerminateOpen] = useState(false);
   const [createOrderOpen, setCreateOrderOpen] = useState(false);
   const [orderCreating, setOrderCreating] = useState(false);
+  const [contractOpen, setContractOpen] = useState(false);
+  const [editingContract, setEditingContract] = useState<any>(null);
+  const [contractFile, setContractFile] = useState<File | null>(null);
+  const [contractSaving, setContractSaving] = useState(false);
+  const [payRow, setPayRow] = useState<any>(null);
+  const [paySaving, setPaySaving] = useState(false);
   const [form] = Form.useForm();
   const [orderForm] = Form.useForm();
+  const [contractForm] = Form.useForm();
+  const [paymentForm] = Form.useForm();
+
+  const fetchBilling = async (year: number) => {
+    try {
+      const res = await api.get(`/management-companies/${id}/billing/`, { params: { year } });
+      setBilling(res.data || { year, rows: [], totals: { charged: 0, paid: 0, debt: 0 } });
+    } catch { /* раздел может быть недоступен по правам */ }
+  };
 
   const fetchAll = async () => {
     setLoading(true);
@@ -54,7 +93,7 @@ const CompanyDetailPage: React.FC = () => {
       // Дополнительные разделы грузим «мягко»: если один из них недоступен,
       // карточка УК всё равно откроется (раньше любая 404 роняла всю страницу)
       const empty = { data: [] as any[] };
-      const [cRes, bRes, oRes, ctRes, cmRes, pRes, abRes, tRes, estRes, actRes] = await Promise.all([
+      const [cRes, bRes, oRes, ctRes, cmRes, pRes, abRes, tRes, estRes, actRes, conRes] = await Promise.all([
         api.get(`/management-companies/${id}/`),
         api.get(`/management-companies/${id}/buildings/`).catch(() => empty),
         api.get(`/management-companies/${id}/orders/`).catch(() => empty),
@@ -65,6 +104,7 @@ const CompanyDetailPage: React.FC = () => {
         api.get('/tariffs/').catch(() => empty),
         api.get(`/management-companies/${id}/estimates_list/`).catch(() => empty),
         api.get(`/management-companies/${id}/acts/`).catch(() => empty),
+        api.get(`/management-companies/${id}/contracts/`).catch(() => empty),
       ]);
       setCompany(cRes.data);
       setBuildings(bRes.data || []);
@@ -74,8 +114,10 @@ const CompanyDetailPage: React.FC = () => {
       setPayments(pRes.data || []);
       setEstimates(estRes.data || []);
       setActs(actRes.data || []);
+      setContracts(conRes.data || []);
       setAllBuildings(abRes.data.results || abRes.data || []);
       setTariffs(tRes.data.results || tRes.data || []);
+      await fetchBilling(billingYear);
     } catch { message.error('Ошибка загрузки'); navigate('/management-companies'); }
     finally { setLoading(false); }
   };
@@ -130,13 +172,99 @@ const CompanyDetailPage: React.FC = () => {
     message.success('Добавлено'); setCommentOpen(false); fetchAll();
   };
 
-  const handleAddPayment = async (v: any) => {
-    await api.post(`/management-companies/${id}/payments/`, v);
-    message.success('Начисление добавлено'); setPaymentOpen(false); fetchAll();
+  // ── Договоры обслуживания ──
+  const openContract = (c?: any) => {
+    setEditingContract(c || null);
+    setContractFile(null);
+    contractForm.resetFields();
+    if (c) {
+      contractForm.setFieldsValue({
+        ...c,
+        signed_at: c.signed_at ? dayjs(c.signed_at) : null,
+      });
+    } else {
+      contractForm.setFieldsValue({ service_type: 'intercom', is_active: true, monthly_amount: 0 });
+    }
+    setContractOpen(true);
   };
-  const handleConfirmPayment = async (pid: number) => {
-    await api.post(`/management-companies/${id}/confirm_payment/`, { payment_id: pid });
-    message.success('Оплата подтверждена'); fetchAll();
+
+  const handleSaveContract = async (v: any) => {
+    setContractSaving(true);
+    try {
+      const fd = new FormData();
+      fd.append('title', v.title || '');
+      fd.append('service_type', v.service_type || 'other');
+      fd.append('number', v.number || '');
+      fd.append('signed_at', v.signed_at ? dayjs(v.signed_at).format('YYYY-MM-DD') : '');
+      fd.append('monthly_amount', String(v.monthly_amount ?? 0));
+      fd.append('notes', v.notes || '');
+      fd.append('is_active', v.is_active ? 'true' : 'false');
+      if (contractFile) fd.append('file', contractFile);
+      const opts = { headers: { 'Content-Type': 'multipart/form-data' } };
+      if (editingContract) {
+        await api.patch(`/management-companies/${id}/contracts/${editingContract.id}/`, fd, opts);
+        message.success('Договор обновлён');
+      } else {
+        await api.post(`/management-companies/${id}/contracts/`, fd, opts);
+        message.success('Договор добавлен');
+      }
+      setContractOpen(false);
+      fetchAll();
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || e?.response?.data?.detail || 'Ошибка сохранения договора');
+    } finally {
+      setContractSaving(false);
+    }
+  };
+
+  const handleDeleteContract = async (cid: number) => {
+    try {
+      await api.delete(`/management-companies/${id}/contracts/${cid}/`);
+      message.success('Договор удалён');
+      fetchAll();
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || 'Ошибка удаления');
+    }
+  };
+
+  // ── Внести начисление/оплату по договору за месяц ──
+  const openPayment = (row: any) => {
+    setPayRow(row);
+    paymentForm.resetFields();
+    paymentForm.setFieldsValue({
+      amount_charged: row.charged,
+      amount_paid: row.paid || (row.charged || 0),
+      paid_at: row.paid_at ? dayjs(row.paid_at) : dayjs(),
+      payment_method: row.payment_method || 'bank',
+      document_number: row.document_number || '',
+      notes: row.notes || '',
+    });
+    setPaymentOpen(true);
+  };
+
+  const handleSavePayment = async (v: any) => {
+    if (!payRow) return;
+    setPaySaving(true);
+    try {
+      await api.post(`/management-companies/${id}/payments/`, {
+        contract: payRow.contract_id,
+        period: payRow.period,
+        amount_charged: v.amount_charged ?? 0,
+        amount_paid: v.amount_paid ?? 0,
+        paid_at: v.paid_at ? dayjs(v.paid_at).format('YYYY-MM-DD') : '',
+        payment_method: v.payment_method || 'bank',
+        document_number: v.document_number || '',
+        notes: v.notes || '',
+      });
+      message.success('Сохранено');
+      setPaymentOpen(false);
+      await fetchBilling(billingYear);
+      fetchAll();
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || 'Ошибка сохранения');
+    } finally {
+      setPaySaving(false);
+    }
   };
 
   const handleCreateOrder = async (v: any) => {
@@ -306,6 +434,43 @@ const CompanyDetailPage: React.FC = () => {
                 ]} locale={{ emptyText: 'Актов нет' }} />
         },
 
+        // ═══ Договоры обслуживания ═══
+        {
+          key: 'contracts', label: `📄 Договоры (${contracts.length})`,
+          children: <div>
+            {canEditPayments && (
+              <Button icon={<PlusOutlined />} type="primary" onClick={() => openContract()}
+                style={{ marginBottom: 12 }}>Добавить договор</Button>
+            )}
+            <Table dataSource={contracts} rowKey="id" size="small" pagination={false}
+              columns={[
+                { title: 'Предмет договора', dataIndex: 'title', ellipsis: true },
+                { title: 'Услуга', dataIndex: 'service_type_display', width: 170,
+                  render: (v: string) => <Tag color="blue">{v}</Tag> },
+                { title: '№', dataIndex: 'number', width: 100, render: (v: string) => v || '—' },
+                { title: 'Дата', dataIndex: 'signed_at', width: 100,
+                  render: (d: string) => d ? dayjs(d).format('DD.MM.YYYY') : '—' },
+                { title: 'Сумма/мес', dataIndex: 'monthly_amount', width: 120, align: 'right' as const,
+                  render: (v: string) => `${Number(v || 0).toLocaleString('ru-RU')} ₽` },
+                { title: 'Файл', key: 'file', width: 110,
+                  render: (_: any, c: any) => c.file_url
+                    ? <Button size="small" icon={<PaperClipOutlined />} href={c.file_url} target="_blank">Открыть</Button>
+                    : <Text type="secondary">нет</Text> },
+                { title: 'Статус', dataIndex: 'is_active', width: 100,
+                  render: (v: boolean) => v ? <Tag color="green">Действует</Tag> : <Tag>Архив</Tag> },
+                { title: '', key: 'act', width: 100,
+                  render: (_: any, c: any) => canEditPayments ? (
+                    <Space size="small">
+                      <Button size="small" icon={<EditOutlined />} onClick={() => openContract(c)} />
+                      <Popconfirm title="Удалить договор?" onConfirm={() => handleDeleteContract(c.id)}>
+                        <Button size="small" danger icon={<DeleteOutlined />} />
+                      </Popconfirm>
+                    </Space>
+                  ) : null },
+              ]} locale={{ emptyText: 'Договоры не добавлены' }} />
+          </div>
+        },
+
         // ═══ Сметы ═══
         {
           key: 'estimates', label: `📑 Сметы (${estimates.length})`,
@@ -355,22 +520,56 @@ const CompanyDetailPage: React.FC = () => {
           </div>
         },
 
-        // ═══ Бухгалтерия ═══
+        // ═══ Бухгалтерия: начисления и оплаты по договорам ═══
         {
-          key: 'payments', label: `💰 Начисления (${payments.length})`,
+          key: 'payments', label: `💰 Начисления и оплаты`,
           children: <div>
-            <Button icon={<PlusOutlined />} onClick={() => { form.resetFields(); setPaymentOpen(true); }} style={{ marginBottom: 12 }}>Добавить период</Button>
-            <Table dataSource={payments} rowKey="id" size="small" pagination={false}
+            <Space style={{ marginBottom: 12 }} wrap>
+              <Text strong>Год:</Text>
+              <Select
+                value={billingYear}
+                style={{ width: 110 }}
+                options={Array.from({ length: 6 }, (_, i) => dayjs().year() - i).map(y => ({ label: String(y), value: y }))}
+                onChange={(y) => { setBillingYear(y); fetchBilling(y); }}
+              />
+              <Tag color="blue">Начислено: {Number(billing?.totals?.charged || 0).toLocaleString('ru-RU')} ₽</Tag>
+              <Tag color="green">Оплачено: {Number(billing?.totals?.paid || 0).toLocaleString('ru-RU')} ₽</Tag>
+              <Tag color={(billing?.totals?.debt || 0) > 0 ? 'red' : 'default'}>
+                Долг: {Number(billing?.totals?.debt || 0).toLocaleString('ru-RU')} ₽
+              </Tag>
+              {!canEditPayments && (
+                <Text type="secondary">Начисления и оплаты вносит бухгалтер</Text>
+              )}
+            </Space>
+            <Table dataSource={billing?.rows || []} rowKey="key" size="small"
+              pagination={{ pageSize: 36 }} scroll={{ x: 1000 }}
               columns={[
-                { title: 'Период', dataIndex: 'period', width: 100, render: (d: string) => dayjs(d).format('MM.YYYY') },
-                { title: 'Начислено', dataIndex: 'amount_charged', width: 110, align: 'right' as const, render: (v: string) => `${v} ₽` },
-                { title: 'Оплачено', dataIndex: 'amount_paid', width: 110, align: 'right' as const, render: (v: string) => `${v} ₽` },
-                { title: 'Статус', dataIndex: 'is_confirmed', width: 130,
-                  render: (v: boolean, r: any) => v
-                    ? <Tag color="green">✅ Подтверждено</Tag>
-                    : <Button size="small" type="primary" ghost onClick={() => handleConfirmPayment(r.id)}>Подтвердить</Button> },
-                { title: 'Прим.', dataIndex: 'notes', ellipsis: true },
-              ]} locale={{ emptyText: 'Нет начислений' }} />
+                { title: 'Договор', dataIndex: 'contract_title', width: 200, ellipsis: true },
+                { title: 'Услуга', dataIndex: 'service_type_display', width: 150,
+                  render: (v: string) => <Tag color="blue">{v}</Tag> },
+                { title: 'Месяц', dataIndex: 'period_label', width: 130 },
+                { title: 'Начислено', dataIndex: 'charged', width: 120, align: 'right' as const,
+                  render: (v: number) => `${Number(v || 0).toLocaleString('ru-RU')} ₽` },
+                { title: 'Оплачено', dataIndex: 'paid', width: 120, align: 'right' as const,
+                  render: (v: number) => <Text type={v > 0 ? undefined : 'secondary'}>{Number(v || 0).toLocaleString('ru-RU')} ₽</Text> },
+                { title: 'Долг', dataIndex: 'debt', width: 120, align: 'right' as const,
+                  render: (v: number) => v > 0
+                    ? <Text type="danger">{Number(v).toLocaleString('ru-RU')} ₽</Text>
+                    : <Text type="success">0 ₽</Text> },
+                { title: 'Дата оплаты', dataIndex: 'paid_at', width: 110,
+                  render: (d: string) => d ? dayjs(d).format('DD.MM.YYYY') : '—' },
+                { title: 'Способ', dataIndex: 'payment_method_display', width: 160,
+                  render: (v: string) => v ? <Tag>{v}</Tag> : '—' },
+                { title: '№ п/п', dataIndex: 'document_number', width: 110, render: (v: string) => v || '—' },
+                { title: 'Прим.', dataIndex: 'notes', width: 150, ellipsis: true },
+                { title: '', key: 'act', width: 130, fixed: 'right' as const,
+                  render: (_: any, r: any) => canEditPayments ? (
+                    <Button size="small" type={r.payment_id ? 'default' : 'primary'} ghost
+                      onClick={() => openPayment(r)}>
+                      {r.payment_id ? 'Изменить' : 'Внести оплату'}
+                    </Button>
+                  ) : (r.payment_id ? <Tag color="green">внесено</Tag> : null) },
+              ]} locale={{ emptyText: 'Добавьте договор — начисления появятся автоматически' }} />
           </div>
         },
       ]} />
@@ -439,15 +638,66 @@ const CompanyDetailPage: React.FC = () => {
         </Form>
       </Modal>
 
-      <Modal title="Добавить начисление" open={paymentOpen} onCancel={() => setPaymentOpen(false)} footer={null}>
-        <Form form={form} layout="vertical" onFinish={handleAddPayment}>
-          <Form.Item name="period" label="Период (месяц)" rules={[{ required: true }]}>
-            <Input type="month" />
+      <Modal title={editingContract ? 'Редактировать договор' : 'Новый договор обслуживания'}
+        open={contractOpen} onCancel={() => setContractOpen(false)} footer={null} width={520}>
+        <Form form={contractForm} layout="vertical" onFinish={handleSaveContract}>
+          <Form.Item name="title" label="Предмет договора" rules={[{ required: true, message: 'Укажите название' }]}>
+            <Input placeholder="Например: Обслуживание домофонов" />
           </Form.Item>
-          <Form.Item name="amount_charged" label="Начислено (₽)"><InputNumber min={0} style={{ width: '100%' }} /></Form.Item>
-          <Form.Item name="amount_paid" label="Оплачено (₽)"><InputNumber min={0} style={{ width: '100%' }} /></Form.Item>
+          <Form.Item name="service_type" label="Услуга" rules={[{ required: true }]}>
+            <Select options={SERVICE_TYPES} />
+          </Form.Item>
+          <Space style={{ width: '100%' }}>
+            <Form.Item name="number" label="№ договора" style={{ width: 200 }}><Input /></Form.Item>
+            <Form.Item name="signed_at" label="Дата договора" style={{ width: 200 }}>
+              <DatePicker style={{ width: '100%' }} format="DD.MM.YYYY" />
+            </Form.Item>
+          </Space>
+          <Form.Item name="monthly_amount" label="Сумма начисления в месяц (₽)"
+            extra="Подставляется в начисления по этому договору, бухгалтер может скорректировать за конкретный месяц">
+            <InputNumber min={0} style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item label="Файл договора (PDF / скан)">
+            <Upload
+              beforeUpload={(f) => { setContractFile(f); return false; }}
+              maxCount={1}
+              onRemove={() => setContractFile(null)}
+              fileList={contractFile ? [{ uid: '-1', name: contractFile.name }] : []}
+            >
+              <Button icon={<UploadOutlined />}>Выбрать файл</Button>
+            </Upload>
+            {editingContract?.file_url && !contractFile && (
+              <div style={{ marginTop: 6 }}>
+                <Button size="small" icon={<PaperClipOutlined />} href={editingContract.file_url} target="_blank">
+                  Текущий файл
+                </Button>
+              </div>
+            )}
+          </Form.Item>
           <Form.Item name="notes" label="Примечания"><Input.TextArea rows={2} /></Form.Item>
-          <Button type="primary" htmlType="submit">Добавить</Button>
+          <Form.Item name="is_active" valuePropName="checked"><Checkbox>Договор действует</Checkbox></Form.Item>
+          <Button type="primary" htmlType="submit" block loading={contractSaving}>Сохранить</Button>
+        </Form>
+      </Modal>
+
+      <Modal title={payRow ? `Начисление: ${payRow.contract_title} — ${payRow.period_label}` : 'Начисление'}
+        open={paymentOpen} onCancel={() => setPaymentOpen(false)} footer={null} width={480}>
+        <Form form={paymentForm} layout="vertical" onFinish={handleSavePayment}>
+          <Form.Item name="amount_charged" label="Начислено по тарифу (₽)">
+            <InputNumber min={0} style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item name="amount_paid" label="Факт оплаты (₽)">
+            <InputNumber min={0} style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item name="paid_at" label="Дата оплаты">
+            <DatePicker style={{ width: '100%' }} format="DD.MM.YYYY" />
+          </Form.Item>
+          <Form.Item name="payment_method" label="Способ оплаты">
+            <Select options={PAYMENT_METHODS} />
+          </Form.Item>
+          <Form.Item name="document_number" label="№ платёжного поручения / документа"><Input /></Form.Item>
+          <Form.Item name="notes" label="Примечания"><Input.TextArea rows={2} /></Form.Item>
+          <Button type="primary" htmlType="submit" block loading={paySaving}>Сохранить</Button>
         </Form>
       </Modal>
 

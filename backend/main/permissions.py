@@ -272,6 +272,18 @@ CASH_ACTION_RULES = [
 ]
 
 
+# УК/ТСЖ: договоры обслуживания, начисления и оплаты по договорам.
+# Права проверяются во вьюхе: платежи вносит только бухгалтер/руководство,
+# просмотр — любой сотрудник с доступом к карточке УК.
+MC_ACTION_RULES = [
+    (re.compile(r'^/api/management-companies/\d+/payments/?$'), None),
+    (re.compile(r'^/api/management-companies/\d+/confirm_payment/?$'), None),
+    (re.compile(r'^/api/management-companies/\d+/contracts/?$'), None),
+    (re.compile(r'^/api/management-companies/\d+/contracts/[^/]+/?$'), None),
+    (re.compile(r'^/api/management-companies/\d+/billing/?$'), None),
+]
+
+
 # Права, которые подразумевают право на просмотр своего раздела:
 # нельзя управлять тем, чего сотрудник не видит в интерфейсе.
 IMPLIED_PERMISSIONS = {
@@ -409,6 +421,11 @@ def required_permission(method: str, path: str):
 
     # Касса: наличные мастеров и ПКО
     for pattern, perm in CASH_ACTION_RULES:
+        if pattern.match(path):
+            return perm
+
+    # УК/ТСЖ: договоры, начисления и оплаты (права проверяются во вьюхе)
+    for pattern, perm in MC_ACTION_RULES:
         if pattern.match(path):
             return perm
 

@@ -270,15 +270,62 @@ class MCContact(models.Model):
         return f'{self.name} — {self.management_company.short_name or self.management_company.name}'
 
 
+class MCContract(models.Model):
+    """Договор обслуживания с УК/ТСЖ (домофон, видеонаблюдение, автоматика...)"""
+    SERVICE_TYPES = [
+        ('intercom', _('Домофон')),
+        ('video', _('Видеонаблюдение')),
+        ('gate', _('Автоматика (ворота/шлагбаум)')),
+        ('other', _('Другое')),
+    ]
+    management_company = models.ForeignKey(
+        ManagementCompany, on_delete=models.CASCADE, related_name='contracts',
+        verbose_name=_('УК / ТСЖ'))
+    title = models.CharField(max_length=300, verbose_name=_('Предмет договора'))
+    service_type = models.CharField(max_length=20, choices=SERVICE_TYPES, default='intercom',
+                                    verbose_name=_('Услуга'))
+    number = models.CharField(max_length=100, blank=True, verbose_name=_('Номер договора'))
+    signed_at = models.DateField(null=True, blank=True, verbose_name=_('Дата договора'))
+    monthly_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0,
+                                         verbose_name=_('Начисление в месяц (₽)'))
+    file = models.FileField(upload_to='mc_contracts/', null=True, blank=True,
+                            verbose_name=_('Скан договора'))
+    notes = models.TextField(blank=True, verbose_name=_('Примечания'))
+    is_active = models.BooleanField(default=True, verbose_name=_('Действует'))
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name=_('Создан'))
+
+    class Meta:
+        verbose_name = _('Договор УК')
+        verbose_name_plural = _('Договоры УК')
+        ordering = ['-is_active', 'title']
+
+    def __str__(self):
+        return f'{self.management_company}: {self.title}'
+
+
 class MCPayment(models.Model):
-    """Начисление/оплата от УК (бухгалтерия)."""
+    """Начисление/оплата от УК (бухгалтерия) — по договору и месяцу."""
+    PAYMENT_METHODS = [
+        ('bank', _('Банковский перевод')),
+        ('cash', _('Наличные')),
+        ('other', _('Другое')),
+    ]
+
     management_company = models.ForeignKey(ManagementCompany, on_delete=models.CASCADE, related_name='payments')
+    contract = models.ForeignKey('MCContract', on_delete=models.SET_NULL, null=True, blank=True,
+                                 related_name='payments', verbose_name=_('Договор'))
     period = models.DateField(verbose_name=_('Период (месяц)'))
     amount_charged = models.DecimalField(max_digits=12, decimal_places=2, default=0, verbose_name=_('Начислено'))
     amount_paid = models.DecimalField(max_digits=12, decimal_places=2, default=0, verbose_name=_('Оплачено'))
+    paid_at = models.DateField(null=True, blank=True, verbose_name=_('Дата оплаты'))
+    payment_method = models.CharField(max_length=20, choices=PAYMENT_METHODS, default='bank',
+                                      verbose_name=_('Способ оплаты'))
+    document_number = models.CharField(max_length=100, blank=True, verbose_name=_('№ платёжного поручения'))
     is_confirmed = models.BooleanField(default=False, verbose_name=_('Подтверждено бухгалтером'))
     confirmed_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, verbose_name=_('Подтвердил'))
     confirmed_at = models.DateTimeField(null=True, blank=True, verbose_name=_('Дата подтверждения'))
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name='mc_payments_created', verbose_name=_('Внёс'))
     notes = models.TextField(blank=True, verbose_name=_('Примечания'))
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -286,7 +333,6 @@ class MCPayment(models.Model):
         verbose_name = _('Платёж УК')
         verbose_name_plural = _('Платежи УК')
         ordering = ['-period']
-        unique_together = ['management_company', 'period']
 
     def __str__(self):
         return f'{self.management_company}: {self.period} — {self.amount_paid}/{self.amount_charged}'
