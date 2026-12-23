@@ -482,6 +482,9 @@ class Master(models.Model):
     is_available = models.BooleanField(default=True, verbose_name=_('Доступен'))
 
     # Автомобиль и топливо (для расчёта пробега и расхода)
+    has_vehicle = models.BooleanField(
+        default=True, verbose_name=_('Есть автомобиль'),
+        help_text='Выключено — топливо не оплачивается, одометр в смене не требуется')
     vehicle_name = models.CharField(max_length=100, blank=True, verbose_name=_('Автомобиль'),
                                     help_text='Например: Лада Веста, гос. номер')
     fuel_consumption = models.DecimalField(max_digits=5, decimal_places=2, default=8,

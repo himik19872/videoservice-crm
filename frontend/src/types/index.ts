@@ -351,6 +351,7 @@ export interface MasterStats {
   app_distance_km?: number;
   fuel_liters?: number;
   fuel_cost?: number;
+  has_vehicle?: boolean;
   fuel_filled_liters?: number;
   fuel_filled_cost?: number;
   fuel_records_count?: number;

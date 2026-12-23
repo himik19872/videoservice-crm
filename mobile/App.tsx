@@ -127,6 +127,10 @@ function AppStack() {
 
   const isStaff = user?.role === 'admin' || user?.role === 'dispatcher';
   const roleLabel = user?.role === 'admin' ? 'Админ' : user?.role === 'dispatcher' ? 'Диспетчер' : 'Мастер';
+  // Есть ли у мастера автомобиль: без него одометр в смене не спрашиваем
+  const hasVehicle = !(
+    morning?.has_vehicle === false || (user as any)?.master_profile?.has_vehicle === false
+  );
 
   /** Кнопка в шапке: если смена открыта — показать итоги и закрыть, иначе — «Доброе утро» */
   const toggleShift = async () => {
@@ -485,7 +489,7 @@ function AppStack() {
                     </Text>
                   )}
 
-                  {morning?.pending_odometer && (
+                  {hasVehicle && morning?.pending_odometer && (
                     <View style={{
                       marginTop: 12, padding: 10, borderRadius: 10,
                       backgroundColor: '#fff2e8', borderWidth: 1, borderColor: '#ffbb96',
@@ -511,18 +515,26 @@ function AppStack() {
                     </View>
                   )}
 
-                  <Text style={styles.modalLabel}>Пробег по одометру на старте (км)</Text>
-                  <TextInput
-                    style={[styles.modalInput, { borderColor: theme.border, color: theme.text, backgroundColor: theme.inputBg }]}
-                    value={shiftOdo}
-                    onChangeText={setShiftOdo}
-                    keyboardType="numeric"
-                    placeholder="Например: 123456"
-                    placeholderTextColor={theme.textTertiary}
-                  />
-                  <Text style={{ fontSize: 11, color: theme.textTertiary, marginTop: 4 }}>
-                    Введите показания одометра сейчас, чтобы в конце смены посчитать пробег.
-                  </Text>
+                  {hasVehicle ? (
+                    <>
+                      <Text style={styles.modalLabel}>Пробег по одометру на старте (км)</Text>
+                      <TextInput
+                        style={[styles.modalInput, { borderColor: theme.border, color: theme.text, backgroundColor: theme.inputBg }]}
+                        value={shiftOdo}
+                        onChangeText={setShiftOdo}
+                        keyboardType="numeric"
+                        placeholder="Например: 123456"
+                        placeholderTextColor={theme.textTertiary}
+                      />
+                      <Text style={{ fontSize: 11, color: theme.textTertiary, marginTop: 4 }}>
+                        Введите показания одометра сейчас, чтобы в конце смены посчитать пробег.
+                      </Text>
+                    </>
+                  ) : (
+                    <Text style={{ fontSize: 12, color: theme.textTertiary, marginTop: 8 }}>
+                      🚫 У вас не указан автомобиль — одометр вводить не нужно, смену можно открывать сразу.
+                    </Text>
+                  )}
 
                   <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
                     <TouchableOpacity
@@ -558,17 +570,23 @@ function AppStack() {
           <View style={[styles.modalCard, { backgroundColor: theme.card }]}>
             <Text style={[styles.modalTitle, { color: theme.text }]}>🌇 Закрытие смены</Text>
             <Text style={{ fontSize: 13, color: theme.textSecondary, marginBottom: 10 }}>
-              Введите показания одометра сейчас — посчитаем пробег за смену и покажем итоги.
+              {hasVehicle
+                ? 'Введите показания одометра сейчас — посчитаем пробег за смену и покажем итоги.'
+                : 'У вас не указан автомобиль — одометр не нужен. Нажмите «Закрыть смену».'}
             </Text>
-            <Text style={styles.modalLabel}>Пробег по одометру на финише (км)</Text>
-            <TextInput
-              style={[styles.modalInput, { borderColor: theme.border, color: theme.text, backgroundColor: theme.inputBg }]}
-              value={shiftOdo}
-              onChangeText={setShiftOdo}
-              keyboardType="numeric"
-              placeholder="Например: 123520"
-              placeholderTextColor={theme.textTertiary}
-            />
+            {hasVehicle ? (
+              <>
+                <Text style={styles.modalLabel}>Пробег по одометру на финише (км)</Text>
+                <TextInput
+                  style={[styles.modalInput, { borderColor: theme.border, color: theme.text, backgroundColor: theme.inputBg }]}
+                  value={shiftOdo}
+                  onChangeText={setShiftOdo}
+                  keyboardType="numeric"
+                  placeholder="Например: 123520"
+                  placeholderTextColor={theme.textTertiary}
+                />
+              </>
+            ) : null}
             <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
               <TouchableOpacity
                 style={[styles.modalBtn, { backgroundColor: '#8c8c8c' }]}
@@ -615,12 +633,14 @@ function AppStack() {
 
               <View style={{ marginTop: 12 }}>
                 <Text style={styles.modalRow}>🕒 Смена: {shiftResult?.hours_worked ?? 0} ч</Text>
-                <Text style={styles.modalRow}>
-                  🚗 Пробег по одометру: {shiftResult?.summary?.odometer_km ?? 0} км
-                  {shiftResult?.odometer_start != null && shiftResult?.odometer_end != null
-                    ? ` (${shiftResult.odometer_start} → ${shiftResult.odometer_end})`
-                    : ''}
-                </Text>
+                {hasVehicle ? (
+                  <Text style={styles.modalRow}>
+                    🚗 Пробег по одометру: {shiftResult?.summary?.odometer_km ?? 0} км
+                    {shiftResult?.odometer_start != null && shiftResult?.odometer_end != null
+                      ? ` (${shiftResult.odometer_start} → ${shiftResult.odometer_end})`
+                      : ''}
+                  </Text>
+                ) : null}
                 <Text style={styles.modalRow}>
                   📡 Пробег по GPS: {shiftResult?.summary?.gps_km ?? 0} км
                   {shiftResult?.summary?.has_tracker ? ' (по маяку)' : ' (по приложению)'}

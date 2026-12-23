@@ -12,7 +12,7 @@ export interface User {
   role: 'admin' | 'dispatcher' | 'master' | 'installer' | 'engineer' | 'chief_engineer'
     | 'supervisor' | 'tech_director' | 'executive_director' | 'general_director'
     | 'accountant' | 'cashier' | 'clerk' | 'secretary';
-  master_profile?: { id: number; phone: string; region: number };
+  master_profile?: { id: number; phone: string; region: number; has_vehicle?: boolean };
   profile?: {
     role?: string;
     phone?: string;

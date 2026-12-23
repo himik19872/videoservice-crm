@@ -214,6 +214,24 @@ def working_km(master, date_from, date_to, per_day=False):
     }
 
 
+def master_has_vehicle(master):
+    """Есть ли у мастера автомобиль.
+
+    Если авто нет — топливо не оплачивается (расход = 0) и одометр в смене
+    не требуется."""
+    return bool(getattr(master, 'has_vehicle', True))
+
+
+def fuel_norm(master, km):
+    """Расход и стоимость топлива по норме мастера. Без авто — нули."""
+    if master is None or not master_has_vehicle(master):
+        return 0.0, 0.0
+    cons = float(getattr(master, 'fuel_consumption', 0) or 0)
+    price = float(getattr(master, 'fuel_price', 0) or 0)
+    liters = round(float(km or 0) * cons / 100.0, 2)
+    return liters, round(liters * price, 2)
+
+
 def recalc_shift_totals(shift):
     """Пересчитать итоги смены (заявки, деньги, GPS) перед закрытием."""
     from . import sla as sla_module
@@ -315,6 +333,10 @@ def pending_odometer_shift(user):
     from .models import WorkShift
 
     if user is None or not getattr(user, 'is_authenticated', False):
+        return None
+    # Мастерам без автомобиля одометр не нужен — не спрашиваем
+    master = getattr(user, 'master_profile', None)
+    if master is not None and not master_has_vehicle(master):
         return None
     since = timezone.now() - timedelta(days=PENDING_ODOMETER_DAYS)
     return (

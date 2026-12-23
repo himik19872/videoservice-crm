@@ -184,8 +184,13 @@ def recalc_daily_mileage(master, day):
 
     consumption = float(master.fuel_consumption or 0)
     price = float(master.fuel_price or 0)
-    fuel_liters = round(distance * consumption / 100.0, 2)
-    fuel_cost = round(fuel_liters * price, 2)
+    if not getattr(master, 'has_vehicle', True):
+        # Без автомобиля топливо не оплачивается
+        fuel_liters = 0.0
+        fuel_cost = 0.0
+    else:
+        fuel_liters = round(distance * consumption / 100.0, 2)
+        fuel_cost = round(fuel_liters * price, 2)
 
     all_points = track_points + app_points
     first_at = min((p.recorded_at for p in all_points), default=None)

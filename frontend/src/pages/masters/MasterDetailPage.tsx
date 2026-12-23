@@ -343,6 +343,7 @@ const MasterDetailPage: React.FC = () => {
       region_id: master.region?.id || master.region_id,
       is_available: master.is_available,
       username: master.user?.username || '',
+      has_vehicle: (master as any).has_vehicle !== false,
       vehicle_name: (master as any).vehicle_name || '',
       fuel_consumption: Number((master as any).fuel_consumption ?? 8),
       fuel_type: (master as any).fuel_type || 'ai95',
@@ -369,6 +370,7 @@ const MasterDetailPage: React.FC = () => {
         last_name: values.last_name,
         email: values.email || '',
         username: values.username,
+        has_vehicle: values.has_vehicle !== false,
         vehicle_name: values.vehicle_name || '',
         fuel_consumption: values.fuel_consumption ?? 8,
         fuel_type: values.fuel_type || 'ai95',
@@ -553,7 +555,9 @@ const MasterDetailPage: React.FC = () => {
                   ) : '—'}
                 </Descriptions.Item>
                 <Descriptions.Item label="Учёт пробега">
-                  {(master as any).mileage_all_time ? (
+                  {(master as any).has_vehicle === false ? (
+                    <Tag color="default">🚫 Без автомобиля — топливо не оплачивается</Tag>
+                  ) : (master as any).mileage_all_time ? (
                     <Tag color="blue">🚗 За всё время (от дома до дома)</Tag>
                   ) : (
                     <Tag>⏱ Только в рабочее время</Tag>
@@ -606,6 +610,20 @@ const MasterDetailPage: React.FC = () => {
                   </Col>
                 </Row>
                 <Divider titlePlacement="start" style={{ fontSize: 12, margin: '8px 0' }}>🚗 Автомобиль и топливо</Divider>
+                <Form.Item
+                  name="has_vehicle"
+                  label="Есть автомобиль"
+                  valuePropName="checked"
+                  extra="Выключено — топливо не оплачивается (расход = 0), мастер может открывать смену без одометра и машины в смене"
+                >
+                  <Switch />
+                </Form.Item>
+                <Form.Item
+                  noStyle
+                  shouldUpdate={(prev, cur) => prev.has_vehicle !== cur.has_vehicle}
+                >
+                  {({ getFieldValue }) => getFieldValue('has_vehicle') !== false ? (
+                    <>
                 <Row gutter={16}>
                   <Col span={12}>
                     <Form.Item name="vehicle_name" label="Автомобиль">
@@ -637,6 +655,13 @@ const MasterDetailPage: React.FC = () => {
                     </Form.Item>
                   </Col>
                 </Row>
+                    </>
+                  ) : (
+                    <Text type="secondary">
+                      Автомобиля нет — топливо не оплачивается, одометр в смене не запрашивается.
+                    </Text>
+                  )}
+                </Form.Item>
                 <Divider titlePlacement="start" style={{ fontSize: 12, margin: '8px 0' }}>🗓 График работы (предполагаемый)</Divider>
                 <Form.Item
                   name="work_days"
@@ -863,7 +888,12 @@ const MasterDetailPage: React.FC = () => {
                   )}
                 </Col>
               </Row>
-              {(stats.distance_km ?? 0) > 0 && (stats.fuel_price ?? 0) === 0 && (
+              {(stats.distance_km ?? 0) > 0 && stats.has_vehicle === false && (
+                <Text type="secondary" style={{ fontSize: 12, marginTop: 4, display: 'block' }}>
+                  🚫 У мастера нет автомобиля — топливо не оплачивается (расход по норме и стоимость = 0).
+                </Text>
+              )}
+              {(stats.distance_km ?? 0) > 0 && stats.has_vehicle !== false && (stats.fuel_price ?? 0) === 0 && (
                 <Text type="warning" style={{ fontSize: 12 }}>
                   ⚠ Цена топлива не задана — стоимость не считается. Укажите «Цена топлива (₽/л)» в карточке мастера.
                 </Text>
@@ -971,14 +1001,15 @@ const MasterDetailPage: React.FC = () => {
               <Col span={8}><Statistic title="Стоимость" value={mileage?.total_fuel_cost || 0} suffix="₽" precision={2} /></Col>
             </Row>
             <div style={{ marginTop: 6, color: '#888', fontSize: 12 }}>
-              {mileage?.mileage_all_time
-                ? 'Топливо «от дома и до дома» — учитывается весь пробег. '
-                : 'Топливо считается только за пробег в рабочее время. '}
-              {mileage?.fuel_type || '—'} · расход {mileage?.fuel_consumption ?? '—'} л/100 км
-              {mileage?.fuel_price ? ` · ${mileage.fuel_price} ₽/л` : ' · цена топлива не задана'}
+              {mileage?.has_vehicle === false
+                ? 'У мастера нет автомобиля — топливо не оплачивается, одометр не требуется. '
+                : (mileage?.mileage_all_time
+                  ? 'Топливо «от дома и до дома» — учитывается весь пробег. '
+                  : 'Топливо считается только за пробег в рабочее время. ')}
+              {mileage?.has_vehicle === false ? '' : `${mileage?.fuel_type || '—'} · расход ${mileage?.fuel_consumption ?? '—'} л/100 км${mileage?.fuel_price ? ` · ${mileage.fuel_price} ₽/л` : ' · цена топлива не задана'}`}
               {mileage?.total_app_distance_km > 0 ? ` · по приложению ${mileage.total_app_distance_km} км` : ''}
             </div>
-            {(mileage?.total_distance_km ?? 0) > 0 && !mileage?.fuel_price && (
+            {(mileage?.total_distance_km ?? 0) > 0 && mileage?.has_vehicle !== false && !mileage?.fuel_price && (
               <div style={{ marginTop: 4 }}>
                 <Text type="warning" style={{ fontSize: 12 }}>
                   ⚠ Цена топлива не задана — стоимость топлива не считается (укажите «Цена топлива (₽/л)» в карточке мастера)

@@ -107,25 +107,28 @@ class MasterViewSet(viewsets.ModelViewSet):
     search_fields = ['user__username', 'user__first_name', 'user__last_name', 'phone']
 
     def perform_update(self, serializer):
-        """При смене нормы расхода / цены топлива — пересчитать сохранённый пробег."""
+        """При смене нормы расхода / цены топлива / наличия авто — пересчитать пробег."""
         old = Master.objects.filter(pk=serializer.instance.pk).values(
-            'fuel_consumption', 'fuel_price'
+            'fuel_consumption', 'fuel_price', 'has_vehicle'
         ).first() or {}
         master = serializer.save()
         changed = (
             float(old.get('fuel_consumption') or 0) != float(master.fuel_consumption or 0)
             or float(old.get('fuel_price') or 0) != float(master.fuel_price or 0)
+            or bool(old.get('has_vehicle')) != bool(master.has_vehicle)
         )
         if not changed:
             return master
         from .models import MasterDailyMileage
-        cons = float(master.fuel_consumption or 0)
-        price = float(master.fuel_price or 0)
         rows = list(MasterDailyMileage.objects.filter(master=master))
         for row in rows:
-            liters = round(float(row.distance_km or 0) * cons / 100.0, 2)
+            if not master.has_vehicle:
+                row.fuel_liters = 0
+                row.fuel_cost = 0
+                continue
+            liters = round(float(row.distance_km or 0) * float(master.fuel_consumption or 0) / 100.0, 2)
             row.fuel_liters = liters
-            row.fuel_cost = round(liters * price, 2)
+            row.fuel_cost = round(liters * float(master.fuel_price or 0), 2)
         if rows:
             MasterDailyMileage.objects.bulk_update(rows, ['fuel_liters', 'fuel_cost'])
         return master
@@ -158,7 +161,7 @@ class MasterViewSet(viewsets.ModelViewSet):
         }
 
         masters = Master.objects.select_related('user', 'region', 'traccar_device').all()
-        from .shift_service import working_km as _working_km
+        from .shift_service import working_km as _working_km, fuel_norm as _fuel_norm, master_has_vehicle
         rows = []
         for master in masters:
             agg = totals.get(master.id, {})
@@ -166,17 +169,19 @@ class MasterViewSet(viewsets.ModelViewSet):
             km = round(float(agg.get('km') or 0), 2)
             cons = float(master.fuel_consumption or 0)
             price = float(master.fuel_price or 0)
+            has_vehicle = master_has_vehicle(master)
             wk = _working_km(master, start, day)
             # Топливо считается от «к учёту» пробега: в рабочее время,
             # либо за всё время — если топливо платится «от дома и до дома»
             billable = wk['billable_km']
-            liters = round(billable * cons / 100.0, 2)
+            liters, fuel_cost = _fuel_norm(master, billable)
             rows.append({
                 'master_id': master.id,
                 'master_name': master.user.get_full_name() or master.user.username,
                 'phone': master.phone,
                 'region': master.region.name if master.region else '',
                 'vehicle_name': master.vehicle_name,
+                'has_vehicle': has_vehicle,
                 'fuel_type': master.get_fuel_type_display(),
                 'fuel_consumption': cons,
                 'fuel_price': price,
@@ -186,7 +191,7 @@ class MasterViewSet(viewsets.ModelViewSet):
                 'mileage_all_time': wk['all_time'],
                 'app_distance_km': round(float(agg.get('app_km') or 0), 2),
                 'fuel_liters': liters,
-                'fuel_cost': round(liters * price, 2),
+                'fuel_cost': fuel_cost,
                 'has_tracker': device is not None,
                 'is_online': bool(device and device.is_online),
                 'last_update': device.last_update.isoformat() if device and device.last_update else None,
@@ -233,7 +238,8 @@ class MasterViewSet(viewsets.ModelViewSet):
         cons = float(master.fuel_consumption or 0)
         price = float(master.fuel_price or 0)
         # Пробег в рабочее время (по графику мастера) и «к учёту» для топлива
-        from .shift_service import working_km as _working_km
+        from .shift_service import working_km as _working_km, fuel_norm as _fuel_norm, master_has_vehicle
+        has_vehicle = master_has_vehicle(master)
         wk = _working_km(master, start, day, per_day=True)
         per_day = wk.get('per_day') or {}
         all_time = wk['all_time']
@@ -244,9 +250,9 @@ class MasterViewSet(viewsets.ModelViewSet):
             # К учёту: весь пробег (топливо «от дома и до дома») или только рабочее время
             billable = float(row['distance_km'] or 0) if all_time else work_km
             row['billable_km'] = round(billable, 2)
-            liters = round(billable * cons / 100.0, 2)
+            liters, cost = _fuel_norm(master, billable)
             row['fuel_liters'] = liters
-            row['fuel_cost'] = round(liters * price, 2)
+            row['fuel_cost'] = cost
 
         device = getattr(master, 'traccar_device', None)
         return Response({
@@ -256,6 +262,7 @@ class MasterViewSet(viewsets.ModelViewSet):
             'date': str(day),
             'from': str(start),
             'vehicle_name': master.vehicle_name,
+            'has_vehicle': has_vehicle,
             'fuel_type': master.get_fuel_type_display(),
             'fuel_consumption': float(master.fuel_consumption or 0),
             'fuel_price': float(master.fuel_price or 0),
@@ -433,13 +440,14 @@ class MasterViewSet(viewsets.ModelViewSet):
         from html import escape
         from django.http import HttpResponse
         from .models import MasterDailyMileage
-        from .shift_service import working_km as _working_km, master_schedule
+        from .shift_service import working_km as _working_km, master_schedule, fuel_norm as _fuel_norm
 
         master = self.get_object()
         d_from, d_to, period_label = self._report_period(request)
 
         cons = float(master.fuel_consumption or 0)
         price = float(master.fuel_price or 0)
+        has_vehicle = bool(getattr(master, 'has_vehicle', True))
         wk = _working_km(master, d_from, d_to, per_day=True)
         per_day_work = wk.get('per_day') or {}
         all_time = wk['all_time']
@@ -506,12 +514,12 @@ class MasterViewSet(viewsets.ModelViewSet):
         odo_diff_percent = round(odo_diff / shift_gps_total * 100, 1) if shift_gps_total else None
 
         # ── Расход топлива по норме ──
-        fuel_liters = round(billable_km * cons / 100.0, 2)
-        fuel_cost = round(fuel_liters * price, 2)
+        fuel_liters, fuel_cost = _fuel_norm(master, billable_km)
         for row in days.values():
             bill = float(row['traccar_km']) if all_time else float(row['work_km'])
-            row['fuel_liters'] = round(bill * cons / 100.0, 2)
-            row['fuel_cost'] = round(row['fuel_liters'] * price, 2)
+            liters, cost = _fuel_norm(master, bill)
+            row['fuel_liters'] = liters
+            row['fuel_cost'] = cost
 
         # ── Заправки из журнала ──
         fuel_records = list(MasterFuelRecord.objects.filter(
@@ -619,6 +627,18 @@ class MasterViewSet(viewsets.ModelViewSet):
             sched_text = '—'
 
         master_name = escape(master.user.get_full_name() or master.user.username)
+        if has_vehicle:
+            fuel_mode = ('весь пробег (от дома до дома)' if all_time
+                         else 'только в рабочее время')
+            vehicle_html = (
+                f'<b>Автомобиль:</b> {escape(master.vehicle_name or "—")} · '
+                f'<b>Топливо:</b> {escape(master.get_fuel_type_display())}, '
+                f'норма {_n(cons, 2)} л/100 км · цена {_n(price, 2)} ₽/л · '
+                f'учёт: {fuel_mode}'
+            )
+        else:
+            vehicle_html = ('<b>Автомобиля нет</b> — топливо не оплачивается '
+                            '(расход по норме = 0), одометр в смене не требуется')
         odo_range = '—'
         if odo_start_first is not None and odo_end_last is not None:
             odo_range = f'{_n(odo_start_first, 0)} → {_n(odo_end_last, 0)} км'
@@ -655,9 +675,7 @@ class MasterViewSet(viewsets.ModelViewSet):
   <div class="sub">Период: {d_from.strftime('%d.%m.%Y')} — {d_to.strftime('%d.%m.%Y')} ({period_label}) · сформировано {timezone.localtime().strftime('%d.%m.%Y %H:%M')}</div>
   <div class="info">
     <b>Мастер:</b> {master_name} · <b>Район:</b> {escape(master.region.name if master.region else '—')} · <b>Телефон:</b> {escape(master.phone or '—')}<br/>
-    <b>Автомобиль:</b> {escape(master.vehicle_name or '—')} · <b>Топливо:</b> {escape(master.get_fuel_type_display())},
-    норма {_n(cons, 2)} л/100 км · цена {_n(price, 2)} ₽/л ·
-    учёт: {'весь пробег (от дома до дома)' if all_time else 'только в рабочее время'}<br/>
+    {vehicle_html}<br/>
     <b>График работы:</b> {escape(sched_text)}
   </div>
 
@@ -1209,14 +1227,15 @@ class MasterViewSet(viewsets.ModelViewSet):
         app_distance_km = round(float(mileage_agg['app_km'] or 0), 2)
         # Пробег в рабочее время (по графику мастера) и «к учёту» для топлива:
         # весь пробег — если топливо от дома и до дома, иначе — только рабочее время
-        from .shift_service import working_km as _working_km
+        from .shift_service import working_km as _working_km, fuel_norm as _fuel_norm, master_has_vehicle
         wk = _working_km(master, d_from, d_to)
         work_distance_km = wk['work_km']
         billable_km = wk['billable_km']
         mileage_all_time = wk['all_time']
-        # Топливо считаем от «к учёту» пробега и текущих нормы/цены из карточки
-        fuel_liters = round(billable_km * float(master.fuel_consumption or 0) / 100.0, 2)
-        fuel_cost = round(fuel_liters * float(master.fuel_price or 0), 2)
+        has_vehicle = master_has_vehicle(master)
+        # Топливо считаем от «к учёту» пробега и текущих нормы/цены из карточки.
+        # Без автомобиля топливо не оплачивается — расход и стоимость нулевые.
+        fuel_liters, fuel_cost = _fuel_norm(master, billable_km)
         cash_total = round(float(payments_by_method.get('cash', 0) or 0), 2)
         card_total = round(paid_total - cash_total, 2)
 
@@ -1279,6 +1298,7 @@ class MasterViewSet(viewsets.ModelViewSet):
             'app_distance_km': app_distance_km,
             'fuel_liters': fuel_liters,
             'fuel_cost': fuel_cost,
+            'has_vehicle': has_vehicle,
             'fuel_consumption': float(master.fuel_consumption or 0),
             'fuel_price': float(master.fuel_price or 0),
             'fuel_type': master.get_fuel_type_display(),
@@ -1554,6 +1574,7 @@ class MasterViewSet(viewsets.ModelViewSet):
                 rows[mid]['work_distance_km'] = wk['work_km']
                 rows[mid]['billable_km'] = wk['billable_km']
                 rows[mid]['mileage_all_time'] = wk['all_time']
+                rows[mid]['has_vehicle'] = bool(getattr(master, 'has_vehicle', True))
         for mid, km in MasterDailyMileage.objects.filter(
             date__gte=d_from, date__lte=d_to,
         ).values_list('master_id').annotate(km=Sum('distance_km')):
@@ -1561,11 +1582,12 @@ class MasterViewSet(viewsets.ModelViewSet):
                 row = rows[mid]
                 km_val = round(float(km or 0), 2)
                 row['distance_km'] = km_val
-                billable = row.get('billable_km') or 0
-                liters = round(billable * row['fuel_consumption'] / 100.0, 2)
-                row['fuel_liters'] = liters
-                row['fuel_cost'] = round(liters * row['fuel_price'], 2)
         for row in rows.values():
+            if row.get('has_vehicle', True) is False:
+                # Без автомобиля топливо не оплачивается
+                row['fuel_liters'] = 0.0
+                row['fuel_cost'] = 0.0
+                continue
             billable = row.get('billable_km') or 0
             liters = round(billable * row['fuel_consumption'] / 100.0, 2)
             row['fuel_liters'] = liters
@@ -6313,6 +6335,8 @@ class WorkShiftViewSet(viewsets.ModelViewSet):
             'cash_count': cash_count,
             'rating': self._master_rating(master),
             'orders': orders,
+            # Есть ли у мастера автомобиль (без авто одометр не спрашиваем)
+            'has_vehicle': bool(getattr(master, 'has_vehicle', True)) if master else True,
             # Прошлая смена без конечного пробега — надо спросить у мастера
             'pending_odometer': self._pending_odometer_info(user),
             # Предполагаемый график работы мастера

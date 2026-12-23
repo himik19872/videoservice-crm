@@ -101,7 +101,12 @@ class UserSerializer(serializers.ModelSerializer):
     def get_master_profile(self, obj):
         try:
             m = obj.master_profile
-            return {'id': m.id, 'phone': m.phone, 'region': m.region_id}
+            return {
+                'id': m.id,
+                'phone': m.phone,
+                'region': m.region_id,
+                'has_vehicle': bool(m.has_vehicle),
+            }
         except Master.DoesNotExist:
             return None
 
@@ -204,6 +209,7 @@ class MasterSerializer(serializers.ModelSerializer):
             'first_name', 'last_name', 'email', 'region', 'region_id',
             'phone', 'is_available', 'created_at', 'traccar_device',
             'vehicle_name', 'fuel_consumption', 'fuel_type', 'fuel_type_display', 'fuel_price',
+            'has_vehicle',
             'work_days', 'work_start', 'work_end', 'work_schedule',
             'mileage_all_time',
         ]
