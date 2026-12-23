@@ -260,6 +260,23 @@ const OrdersPage: React.FC = () => {
         </div>
       ),
     },
+    // В закрытых заявках сразу видно, что сделал мастер (его отчёт при закрытии)
+    ...(activeTab === 'closed' ? [{
+      title: 'Что сделал мастер', dataIndex: 'master_report', key: 'master_report', width: 300,
+      render: (v: string, record: Order) => (
+        <div>
+          <div style={{ whiteSpace: 'normal', wordBreak: 'break-word', lineHeight: 1.35 }}>
+            {v || <span style={{ color: '#ccc' }}>—</span>}
+          </div>
+          {(record as any).master_report_at && (
+            <div style={{ fontSize: 11, color: '#999', marginTop: 2 }}>
+              {(record as any).master_report_by ? `${(record as any).master_report_by}, ` : ''}
+              закрыта {dayjs((record as any).master_report_at).format('DD.MM.YYYY HH:mm')}
+            </div>
+          )}
+        </div>
+      ),
+    }] : []),
     {
       title: 'Тип', dataIndex: 'order_type', key: 'order_type', width: 100,
       render: (type: string) => <Tag color={getTypeColor(type)}>{getTypeLabel(type)}</Tag>,

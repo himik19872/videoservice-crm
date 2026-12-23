@@ -172,6 +172,10 @@ export interface Order {
   completed_at?: string;
   confirmed_at?: string;
   confirmed_by?: User | null;
+  // Отчёт мастера при закрытии заявки («что сделано»)
+  master_report?: string;
+  master_report_at?: string | null;
+  master_report_by?: string;
   priority: 'low' | 'medium' | 'high' | 'urgent';
   address: string;
   city?: string;

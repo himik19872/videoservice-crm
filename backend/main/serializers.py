@@ -515,6 +515,10 @@ class OrderSerializer(serializers.ModelSerializer):
     # Источник заявки
     order_source = serializers.SerializerMethodField()
     order_source_display = serializers.SerializerMethodField()
+    # Отчёт мастера при закрытии («что сделано»)
+    master_report = serializers.SerializerMethodField()
+    master_report_at = serializers.SerializerMethodField()
+    master_report_by = serializers.SerializerMethodField()
 
     class Meta:
         model = Order
@@ -543,6 +547,7 @@ class OrderSerializer(serializers.ModelSerializer):
             'controller', 'controller_name',
             'postpone_reason', 'postponed_at', 'postponed_by', 'postponed_by_name',
             'order_source', 'order_source_display',
+            'master_report', 'master_report_at', 'master_report_by',
             'created_at', 'updated_at'
         ]
         read_only_fields = [
@@ -555,6 +560,49 @@ class OrderSerializer(serializers.ModelSerializer):
             'is_on_control', 'control_reason', 'control_at', 'control_by',
             'controller', 'postpone_reason', 'postponed_at', 'postponed_by',
         ]
+
+    def _completed_history(self, obj):
+        """Запись истории о закрытии заявки («completed») — отчёт мастера.
+        История обычно уже предзагружена (prefetch_related('history')),
+        поэтому лишних запросов в списке не будет."""
+        cached = getattr(obj, '_completed_hist_cache', 'none')
+        if cached != 'none':
+            return cached or None
+        rows = []
+        try:
+            rows = [h for h in obj.history.all() if h.new_status == 'completed']
+        except Exception:
+            rows = []
+        rows.sort(key=lambda h: h.changed_at, reverse=True)
+        obj._completed_hist_cache = rows[0] if rows else None
+        return obj._completed_hist_cache
+
+    def get_master_report(self, obj):
+        """Текст отчёта мастера при закрытии заявки (что сделано)."""
+        h = self._completed_history(obj)
+        if not h:
+            return ''
+        lines = []
+        for ln in (h.notes or '').splitlines():
+            t = ln.strip()
+            # служебная строка про просрочку показывается отдельным полем
+            if not t or t.startswith('⏰'):
+                continue
+            lines.append(t)
+        return '\n'.join(lines)
+
+    def get_master_report_at(self, obj):
+        h = self._completed_history(obj)
+        if h and h.changed_at:
+            return h.changed_at.isoformat()
+        return None
+
+    def get_master_report_by(self, obj):
+        h = self._completed_history(obj)
+        user = getattr(h, 'changed_by', None) if h else None
+        if not user:
+            return ''
+        return user.get_full_name() or user.username
 
     def get_entrance_info(self, obj):
         e = getattr(obj, 'building_entrance', None)
