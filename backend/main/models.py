@@ -453,6 +453,11 @@ class Master(models.Model):
     work_end = models.CharField(max_length=5, blank=True, default='',
                                 verbose_name=_('Конец работы мастера (ЧЧ:ММ)'))
 
+    # Оплата топлива «от дома и до дома»: пробег учитывается за всё время, а не только в рабочее
+    mileage_all_time = models.BooleanField(
+        default=False, verbose_name=_('Топливо от дома до дома (пробег за всё время)'),
+        help_text='Включено — топливо считается по всему пробегу за день, выключено — только в рабочее время')
+
     created_at = models.DateTimeField(auto_now_add=True, verbose_name=_('Дата регистрации'))
 
     class Meta:

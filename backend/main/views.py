@@ -156,6 +156,7 @@ class MasterViewSet(viewsets.ModelViewSet):
         }
 
         masters = Master.objects.select_related('user', 'region', 'traccar_device').all()
+        from .shift_service import working_km as _working_km
         rows = []
         for master in masters:
             agg = totals.get(master.id, {})
@@ -163,8 +164,11 @@ class MasterViewSet(viewsets.ModelViewSet):
             km = round(float(agg.get('km') or 0), 2)
             cons = float(master.fuel_consumption or 0)
             price = float(master.fuel_price or 0)
-            # Топливо считаем от пробега по ТЕКУЩИМ норме и цене из карточки мастера
-            liters = round(km * cons / 100.0, 2)
+            wk = _working_km(master, start, day)
+            # Топливо считается от «к учёту» пробега: в рабочее время,
+            # либо за всё время — если топливо платится «от дома и до дома»
+            billable = wk['billable_km']
+            liters = round(billable * cons / 100.0, 2)
             rows.append({
                 'master_id': master.id,
                 'master_name': master.user.get_full_name() or master.user.username,
@@ -175,6 +179,9 @@ class MasterViewSet(viewsets.ModelViewSet):
                 'fuel_consumption': cons,
                 'fuel_price': price,
                 'distance_km': km,
+                'work_distance_km': wk['work_km'],
+                'billable_km': billable,
+                'mileage_all_time': wk['all_time'],
                 'app_distance_km': round(float(agg.get('app_km') or 0), 2),
                 'fuel_liters': liters,
                 'fuel_cost': round(liters * price, 2),
@@ -223,11 +230,19 @@ class MasterViewSet(viewsets.ModelViewSet):
         ))
         cons = float(master.fuel_consumption or 0)
         price = float(master.fuel_price or 0)
+        # Пробег в рабочее время (по графику мастера) и «к учёту» для топлива
+        from .shift_service import working_km as _working_km
+        wk = _working_km(master, start, day, per_day=True)
+        per_day = wk.get('per_day') or {}
+        all_time = wk['all_time']
         for row in rows:
             row['date'] = str(row['date'])
-            # Пересчитываем топливо по текущим норме и цене из карточки мастера
-            # (в БД могли сохраниться старые значения — их не показываем)
-            liters = round(float(row['distance_km'] or 0) * cons / 100.0, 2)
+            work_km = round(float(per_day.get(row['date'], 0)), 2)
+            row['work_distance_km'] = work_km
+            # К учёту: весь пробег (топливо «от дома и до дома») или только рабочее время
+            billable = float(row['distance_km'] or 0) if all_time else work_km
+            row['billable_km'] = round(billable, 2)
+            liters = round(billable * cons / 100.0, 2)
             row['fuel_liters'] = liters
             row['fuel_cost'] = round(liters * price, 2)
 
@@ -242,7 +257,10 @@ class MasterViewSet(viewsets.ModelViewSet):
             'fuel_type': master.get_fuel_type_display(),
             'fuel_consumption': float(master.fuel_consumption or 0),
             'fuel_price': float(master.fuel_price or 0),
+            'mileage_all_time': all_time,
             'total_distance_km': round(sum(float(r['distance_km'] or 0) for r in rows), 2),
+            'total_work_distance_km': round(sum(float(r['work_distance_km'] or 0) for r in rows), 2),
+            'total_billable_km': round(sum(float(r['billable_km'] or 0) for r in rows), 2),
             'total_app_distance_km': round(sum(float(r['app_distance_km'] or 0) for r in rows), 2),
             'total_fuel_liters': round(sum(float(r['fuel_liters'] or 0) for r in rows), 2),
             'total_fuel_cost': round(sum(float(r['fuel_cost'] or 0) for r in rows), 2),
@@ -776,8 +794,15 @@ class MasterViewSet(viewsets.ModelViewSet):
         )
         distance_km = round(float(mileage_agg['km'] or 0), 2)
         app_distance_km = round(float(mileage_agg['app_km'] or 0), 2)
-        # Топливо считаем по текущим норме и цене из карточки мастера
-        fuel_liters = round(distance_km * float(master.fuel_consumption or 0) / 100.0, 2)
+        # Пробег в рабочее время (по графику мастера) и «к учёту» для топлива:
+        # весь пробег — если топливо от дома и до дома, иначе — только рабочее время
+        from .shift_service import working_km as _working_km
+        wk = _working_km(master, d_from, d_to)
+        work_distance_km = wk['work_km']
+        billable_km = wk['billable_km']
+        mileage_all_time = wk['all_time']
+        # Топливо считаем от «к учёту» пробега и текущих нормы/цены из карточки
+        fuel_liters = round(billable_km * float(master.fuel_consumption or 0) / 100.0, 2)
         fuel_cost = round(fuel_liters * float(master.fuel_price or 0), 2)
         cash_total = round(float(payments_by_method.get('cash', 0) or 0), 2)
         card_total = round(paid_total - cash_total, 2)
@@ -827,6 +852,9 @@ class MasterViewSet(viewsets.ModelViewSet):
             'by_type': by_type,
             # Пробег, топливо и разбивка денег по способам оплаты
             'distance_km': distance_km,
+            'work_distance_km': work_distance_km,
+            'billable_km': billable_km,
+            'mileage_all_time': mileage_all_time,
             'app_distance_km': app_distance_km,
             'fuel_liters': fuel_liters,
             'fuel_cost': fuel_cost,
@@ -1042,6 +1070,9 @@ class MasterViewSet(viewsets.ModelViewSet):
                 'odometer_shifts': 0,
                 'odometer_diff_km': 0.0,
                 'odometer_diff_percent': None,
+                'work_distance_km': 0.0,
+                'billable_km': 0.0,
+                'mileage_all_time': bool(getattr(m, 'mileage_all_time', False)),
                 '_hours': [],
             }
 
@@ -1088,17 +1119,32 @@ class MasterViewSet(viewsets.ModelViewSet):
             if sla_module.sla_state(o, now, cfg) == 'overdue':
                 rows[o.master_id]['overdue_now'] += 1
 
-        # Пробег и топливо (литры и стоимость — от пробега по текущей норме и цене)
+        # Пробег и топливо (литры и стоимость — от «к учёту» пробега:
+        # в рабочее время, либо за всё время — если топливо «от дома и до дома»)
+        from .shift_service import working_km as _working_km
+        for mid in rows:
+            master = Master.objects.filter(id=mid).first()
+            if master is not None:
+                wk = _working_km(master, d_from, d_to)
+                rows[mid]['work_distance_km'] = wk['work_km']
+                rows[mid]['billable_km'] = wk['billable_km']
+                rows[mid]['mileage_all_time'] = wk['all_time']
         for mid, km in MasterDailyMileage.objects.filter(
             date__gte=d_from, date__lte=d_to,
         ).values_list('master_id').annotate(km=Sum('distance_km')):
             if mid in rows:
                 row = rows[mid]
                 km_val = round(float(km or 0), 2)
-                liters = round(km_val * row['fuel_consumption'] / 100.0, 2)
                 row['distance_km'] = km_val
+                billable = row.get('billable_km') or 0
+                liters = round(billable * row['fuel_consumption'] / 100.0, 2)
                 row['fuel_liters'] = liters
                 row['fuel_cost'] = round(liters * row['fuel_price'], 2)
+        for row in rows.values():
+            billable = row.get('billable_km') or 0
+            liters = round(billable * row['fuel_consumption'] / 100.0, 2)
+            row['fuel_liters'] = liters
+            row['fuel_cost'] = round(liters * row['fuel_price'], 2)
 
         # Одометр авто мастера (по закрытым сменам) + расхождение с GPS
         from .models import WorkShift
@@ -1185,6 +1231,8 @@ class MasterViewSet(viewsets.ModelViewSet):
                 'card_total': _sum('card_total'),
                 'cash_on_hand': _sum('cash_on_hand'),
                 'distance_km': _sum('distance_km'),
+                'work_distance_km': _sum('work_distance_km'),
+                'billable_km': _sum('billable_km'),
                 'fuel_liters': _sum('fuel_liters'),
                 'fuel_cost': _sum('fuel_cost'),
                 'odometer_km': _sum('odometer_km'),

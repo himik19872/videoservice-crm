@@ -164,6 +164,7 @@ class MasterSerializer(serializers.ModelSerializer):
             'phone', 'is_available', 'created_at', 'traccar_device',
             'vehicle_name', 'fuel_consumption', 'fuel_type', 'fuel_type_display', 'fuel_price',
             'work_days', 'work_start', 'work_end', 'work_schedule',
+            'mileage_all_time',
         ]
         read_only_fields = ['id', 'created_at']
 

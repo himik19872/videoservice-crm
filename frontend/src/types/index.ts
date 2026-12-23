@@ -358,6 +358,10 @@ export interface MasterStats {
   shift_gps_km?: number;
   odometer_diff_km?: number;
   odometer_diff_percent?: number | null;
+  // Пробег в рабочее время / за всё время / к учёту для топлива
+  work_distance_km?: number;
+  billable_km?: number;
+  mileage_all_time?: boolean;
 }
 
 /** Строка отчёта по производительности мастеров */
@@ -391,6 +395,9 @@ export interface MasterPerformanceRow {
   odometer_shifts?: number;
   odometer_diff_km?: number;
   odometer_diff_percent?: number | null;
+  work_distance_km?: number;
+  billable_km?: number;
+  mileage_all_time?: boolean;
 }
 
 export interface Master {

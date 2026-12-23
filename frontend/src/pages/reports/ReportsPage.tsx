@@ -326,7 +326,7 @@ const ReportsPage: React.FC = () => {
                     rowKey="master_id"
                     size="small"
                     pagination={false}
-                    scroll={{ x: 1980 }}
+                    scroll={{ x: 2130 }}
                     summary={() => (
                       <Table.Summary.Row>
                         <Table.Summary.Cell index={0} colSpan={2}><Text strong>Итого</Text></Table.Summary.Cell>
@@ -344,6 +344,9 @@ const ReportsPage: React.FC = () => {
                         <Table.Summary.Cell index={13}><Text strong>{Number(perfData.totals?.odometer_km || 0).toFixed(1)}</Text></Table.Summary.Cell>
                         <Table.Summary.Cell index={14}>
                           {Number(perfData.totals?.odometer_diff_km || 0) > 0 ? '+' : ''}{Number(perfData.totals?.odometer_diff_km || 0).toFixed(1)} км
+                        </Table.Summary.Cell>
+                        <Table.Summary.Cell index={15}>
+                          <Text strong>{Number(perfData.totals?.work_distance_km || 0).toFixed(1)}</Text>
                         </Table.Summary.Cell>
                       </Table.Summary.Row>
                     )}
@@ -431,6 +434,16 @@ const ReportsPage: React.FC = () => {
                             </Text>
                           );
                         },
+                      },
+                      {
+                        title: 'В раб. время, км', dataIndex: 'work_distance_km', key: 'wkm', width: 130,
+                        sorter: (a: any, b: any) => (a.work_distance_km || 0) - (b.work_distance_km || 0),
+                        render: (v: number, r: any) => (
+                          <span>
+                            {Number(v || 0).toFixed(1)}
+                            {r.mileage_all_time ? <div style={{ fontSize: 11, color: '#1677ff' }}>топливо за всё время</div> : null}
+                          </span>
+                        ),
                       },
                     ]}
                   />

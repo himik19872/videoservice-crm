@@ -247,6 +247,7 @@ const MasterDetailPage: React.FC = () => {
         ? dayjs(`2020-01-01 ${(master as any).work_start}`) : null,
       work_end: (master as any).work_end
         ? dayjs(`2020-01-01 ${(master as any).work_end}`) : null,
+      mileage_all_time: !!(master as any).mileage_all_time,
     });
     setEditing(true);
   };
@@ -269,6 +270,7 @@ const MasterDetailPage: React.FC = () => {
         work_days: (values.work_days || []).join(','),
         work_start: values.work_start ? dayjs(values.work_start).format('HH:mm') : '',
         work_end: values.work_end ? dayjs(values.work_end).format('HH:mm') : '',
+        mileage_all_time: !!values.mileage_all_time,
       };
       if (values.password) {
         payload.password = values.password;
@@ -444,6 +446,13 @@ const MasterDetailPage: React.FC = () => {
                     </span>
                   ) : '—'}
                 </Descriptions.Item>
+                <Descriptions.Item label="Учёт пробега">
+                  {(master as any).mileage_all_time ? (
+                    <Tag color="blue">🚗 За всё время (от дома до дома)</Tag>
+                  ) : (
+                    <Tag>⏱ Только в рабочее время</Tag>
+                  )}
+                </Descriptions.Item>
                 <Descriptions.Item label="Дата регистрации">{dayjs(master.created_at).format('DD.MM.YYYY')}</Descriptions.Item>
               </Descriptions>
             ) : (
@@ -547,6 +556,14 @@ const MasterDetailPage: React.FC = () => {
                     </Form.Item>
                   </Col>
                 </Row>
+                <Form.Item
+                  name="mileage_all_time"
+                  label="Топливо «от дома и до дома»"
+                  valuePropName="checked"
+                  extra="Включено — топливо считается по всему пробегу за день (включая дорогу домой и из дома), выключено — только пробег в рабочее время"
+                >
+                  <Switch />
+                </Form.Item>
               </Form>
             )}
 
@@ -698,8 +715,27 @@ const MasterDetailPage: React.FC = () => {
               <Divider style={{ margin: '12px 0' }}>Пробег и топливо за период</Divider>
               <Row gutter={[12, 12]}>
                 <Col span={8}>
-                  <Statistic title="Пробег" value={stats.distance_km ?? 0} suffix="км" precision={1} />
+                  <Statistic title="Пробег в рабочее время" value={stats.work_distance_km ?? 0} suffix="км" precision={1} valueStyle={{ color: '#3f8600' }} />
                 </Col>
+                <Col span={8}>
+                  <Statistic title="Пробег за всё время" value={stats.distance_km ?? 0} suffix="км" precision={1} valueStyle={{ color: '#8c8c8c' }} />
+                </Col>
+                <Col span={8}>
+                  <Statistic
+                    title={`К учёту для топлива${stats.mileage_all_time ? ' (от дома до дома)' : ''}`}
+                    value={stats.billable_km ?? 0}
+                    suffix="км"
+                    precision={1}
+                    valueStyle={{ color: '#1677ff' }}
+                  />
+                  <Text type="secondary" style={{ fontSize: 11 }}>
+                    {stats.mileage_all_time
+                      ? 'топливо по всему пробегу'
+                      : 'топливо только в рабочее время'}
+                  </Text>
+                </Col>
+              </Row>
+              <Row gutter={[12, 12]} style={{ marginTop: 8 }}>
                 <Col span={8}>
                   <Statistic title="Топливо" value={stats.fuel_liters ?? 0} suffix="л" precision={2} />
                 </Col>
@@ -785,11 +821,26 @@ const MasterDetailPage: React.FC = () => {
             }
           >
             <Row gutter={[12, 12]}>
-              <Col span={8}><Statistic title="Пробег" value={mileage?.total_distance_km || 0} suffix="км" precision={1} /></Col>
+              <Col span={8}><Statistic title="В рабочее время" value={mileage?.total_work_distance_km || 0} suffix="км" precision={1} valueStyle={{ color: '#3f8600' }} /></Col>
+              <Col span={8}><Statistic title="За всё время" value={mileage?.total_distance_km || 0} suffix="км" precision={1} valueStyle={{ color: '#8c8c8c' }} /></Col>
+              <Col span={8}>
+                <Statistic
+                  title={`К учёту${mileage?.mileage_all_time ? ' (от дома до дома)' : ''}`}
+                  value={mileage?.total_billable_km || 0}
+                  suffix="км"
+                  precision={1}
+                  valueStyle={{ color: '#1677ff' }}
+                />
+              </Col>
+            </Row>
+            <Row gutter={[12, 12]} style={{ marginTop: 8 }}>
               <Col span={8}><Statistic title="Топливо" value={mileage?.total_fuel_liters || 0} suffix="л" precision={2} /></Col>
               <Col span={8}><Statistic title="Стоимость" value={mileage?.total_fuel_cost || 0} suffix="₽" precision={2} /></Col>
             </Row>
             <div style={{ marginTop: 6, color: '#888', fontSize: 12 }}>
+              {mileage?.mileage_all_time
+                ? 'Топливо «от дома и до дома» — учитывается весь пробег. '
+                : 'Топливо считается только за пробег в рабочее время. '}
               {mileage?.fuel_type || '—'} · расход {mileage?.fuel_consumption ?? '—'} л/100 км
               {mileage?.fuel_price ? ` · ${mileage.fuel_price} ₽/л` : ' · цена топлива не задана'}
               {mileage?.total_app_distance_km > 0 ? ` · по приложению ${mileage.total_app_distance_km} км` : ''}
@@ -811,7 +862,8 @@ const MasterDetailPage: React.FC = () => {
               locale={{ emptyText: 'Нет данных за период. Нажмите «Синхронизировать».' }}
               columns={[
                 { title: 'Дата', dataIndex: 'date', key: 'date', render: (v: string) => dayjs(v).format('DD.MM.YYYY') },
-                { title: 'Пробег, км', dataIndex: 'distance_km', key: 'km', render: (v: number) => Number(v || 0).toFixed(1) },
+                { title: 'В раб. время, км', dataIndex: 'work_distance_km', key: 'wkm', render: (v: number) => Number(v || 0).toFixed(1) },
+                { title: 'За всё время, км', dataIndex: 'distance_km', key: 'km', render: (v: number) => Number(v || 0).toFixed(1) },
                 { title: 'Точек', dataIndex: 'points_count', key: 'points' },
                 { title: 'л', dataIndex: 'fuel_liters', key: 'liters', render: (v: number) => Number(v || 0).toFixed(2) },
                 { title: '₽', dataIndex: 'fuel_cost', key: 'cost', render: (v: number) => Number(v || 0).toFixed(0) },

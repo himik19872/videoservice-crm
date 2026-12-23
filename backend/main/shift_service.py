@@ -164,6 +164,56 @@ def master_rating(master):
     }
 
 
+def working_km(master, date_from, date_to, per_day=False):
+    """Пробег мастера за период: в рабочее время (по его графику) и за всё время.
+
+    Считается по точкам GPS-маяка (тот же источник, что и дневной пробег).
+    billable_km — пробег, по которому считается топливо:
+      • «от дома и до дома» (mileage_all_time=True) → весь пробег,
+      • иначе → только пробег в рабочее время мастера.
+    """
+    from datetime import time as _time
+    from .models import MasterTrackPoint
+
+    sched = master_schedule(master)
+    days = set(sched['days'])
+    try:
+        hh1, mm1 = map(int, sched['start'].split(':'))
+        hh2, mm2 = map(int, sched['end'].split(':'))
+    except Exception:
+        hh1, mm1, hh2, mm2 = 9, 0, 18, 0
+    t_start, t_end = _time(hh1, mm1), _time(hh2, mm2)
+
+    all_km = 0.0
+    work_km = 0.0
+    by_day = {}
+    qs = MasterTrackPoint.objects.filter(
+        master=master, source='traccar',
+        recorded_at__date__range=(date_from, date_to),
+    ).exclude(distance_km=0).values_list('recorded_at', 'distance_km')
+    for ts, km in qs:
+        val = float(km or 0)
+        all_km += val
+        local = timezone.localtime(ts)
+        if local.isoweekday() in days and t_start <= local.time() <= t_end:
+            work_km += val
+            if per_day:
+                key = local.date().isoformat()
+                by_day[key] = round(by_day.get(key, 0.0) + val, 2)
+
+    all_km = round(all_km, 2)
+    work_km = round(min(work_km, all_km), 2)
+    all_time = bool(getattr(master, 'mileage_all_time', False))
+    billable = all_km if all_time else work_km
+    return {
+        'work_km': work_km,
+        'all_km': all_km,
+        'billable_km': round(billable, 2),
+        'all_time': all_time,
+        'per_day': by_day,
+    }
+
+
 def recalc_shift_totals(shift):
     """Пересчитать итоги смены (заявки, деньги, GPS) перед закрытием."""
     from . import sla as sla_module
