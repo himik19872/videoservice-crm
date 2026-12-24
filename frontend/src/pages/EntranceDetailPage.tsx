@@ -27,6 +27,7 @@ const EntranceDetailPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [systems, setSystems] = useState<any[]>([]);
   const [summary, setSummary] = useState<any>(null);
+  const [payStats, setPayStats] = useState<any>(null);
   const [tariffs, setTariffs] = useState<any[]>([]);
   const [sysModalOpen, setSysModalOpen] = useState(false);
   const [sysForm] = Form.useForm();
@@ -51,14 +52,16 @@ const EntranceDetailPage: React.FC = () => {
 
   const fetchSystems = async () => {
     try {
-      const [sRes, sumRes, tRes] = await Promise.all([
+      const [sRes, sumRes, tRes, payRes] = await Promise.all([
         api.get(`/entrances/${id}/systems/`).catch(() => ({ data: [] })),
         api.get(`/entrances/${id}/tariff_summary/`).catch(() => ({ data: null })),
         api.get('/tariffs/').catch(() => ({ data: [] })),
+        api.get(`/entrances/${id}/payment_stats/`).catch(() => ({ data: null })),
       ]);
       setSystems(sRes.data || []);
       setSummary(sumRes.data);
       setTariffs(tRes.data?.results || tRes.data || []);
+      setPayStats(payRes.data);
     } catch (e) { /* не критично */ }
   };
 
@@ -146,6 +149,95 @@ const EntranceDetailPage: React.FC = () => {
           {entrance.notes && <Descriptions.Item label="Примечания" span={3}>{entrance.notes}</Descriptions.Item>}
         </Descriptions>
       </Card>
+
+      {/* Сборы по ЕРЦ: начислено / оплачено / должники */}
+      {payStats && payStats.apartments_erc > 0 && (
+        <>
+          <Divider />
+          <Card
+            title="💵 Сборы по ЕРЦ (тариф)"
+            extra={payStats.period ? <Text type="secondary" style={{ fontSize: 12 }}>Данные ЕРЦ на {
+              (() => { const p = String(payStats.period).split('-'); return `${String(Number(p[1])).padStart(2, '0')}.${p[0]}`; })()
+            }</Text> : null}
+          >
+            <Space size="large" wrap style={{ marginBottom: 12 }}>
+              <div>
+                <Text type="secondary">Квартир по ЕРЦ</Text>
+                <div style={{ fontSize: 20, fontWeight: 700 }}>{payStats.apartments_erc}</div>
+              </div>
+              <div>
+                <Text type="secondary">Тариф с квартиры</Text>
+                <div style={{ fontSize: 20, fontWeight: 700, color: '#1677ff' }}>
+                  {Number(payStats.per_apartment || 0).toFixed(2)} ₽
+                </div>
+              </div>
+              <div>
+                <Text type="secondary">Начислено</Text>
+                <div style={{ fontSize: 22, fontWeight: 700 }}>{Number(payStats.accrued || 0).toFixed(2)} ₽</div>
+              </div>
+              <div>
+                <Text type="secondary">Факт оплаты ({payStats.paid_count} кв.)</Text>
+                <div style={{ fontSize: 22, fontWeight: 700, color: '#52c41a' }}>
+                  {Number(payStats.paid_amount || 0).toFixed(2)} ₽
+                </div>
+              </div>
+              <div>
+                <Text type="secondary">Должники ({payStats.debt_count} кв.)</Text>
+                <div style={{ fontSize: 22, fontWeight: 700, color: payStats.debt_count ? '#cf1322' : undefined }}>
+                  {Number(payStats.debt_amount || 0).toFixed(2)} ₽
+                </div>
+              </div>
+              <div>
+                <Text type="secondary">Процент сбора</Text>
+                <div style={{ fontSize: 22, fontWeight: 700 }}>
+                  <Tag color={payStats.percent >= 90 ? 'green' : payStats.percent >= 70 ? 'orange' : 'red'} style={{ fontSize: 16 }}>
+                    {Number(payStats.percent || 0).toFixed(1)}%
+                  </Tag>
+                </div>
+              </div>
+            </Space>
+            {payStats.erc_charged > 0 && (
+              <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 8 }}>
+                По файлам ЕРЦ: начислено {Number(payStats.erc_charged || 0).toFixed(2)} ₽,
+                оплачено {Number(payStats.erc_paid || 0).toFixed(2)} ₽,
+                просрочено {Number(payStats.erc_debt || 0).toFixed(2)} ₽
+              </Text>
+            )}
+            <Table
+              dataSource={payStats.rows || []}
+              rowKey="client_id"
+              size="small"
+              pagination={{ pageSize: 20, showSizeChanger: false }}
+              onRow={(r: any) => ({ style: r.status === 'debt' ? { background: '#fff1f0' } : {} })}
+              columns={[
+                { title: 'Кв.', dataIndex: 'apartment', key: 'ap', width: 70 },
+                { title: 'Жилец', dataIndex: 'name', key: 'nm',
+                  render: (v: string, r: any) => <Link to={`/clients/${r.client_id}`}>{v || '—'}</Link> },
+                { title: 'Л/с', dataIndex: 'account', key: 'acc', width: 140 },
+                { title: 'Статус', dataIndex: 'status', key: 'st', width: 130,
+                  render: (s: string) => {
+                    const m: Record<string, { label: string; color: string }> = {
+                      paid: { label: 'Оплачено', color: 'green' },
+                      debt: { label: 'Должник', color: 'red' },
+                      unpaid: { label: 'Не оплачено', color: 'orange' },
+                      no_data: { label: 'Нет данных', color: 'default' },
+                    };
+                    const it = m[s] || m.no_data;
+                    return <Tag color={it.color}>{it.label}</Tag>;
+                  } },
+                { title: 'Начислено ЕРЦ', dataIndex: 'erc_charged', key: 'ch', width: 130, align: 'right' as const,
+                  render: (v: any) => `${Number(v || 0).toFixed(2)} ₽` },
+                { title: 'Оплачено ЕРЦ', dataIndex: 'erc_paid', key: 'pd', width: 130, align: 'right' as const,
+                  render: (v: any) => <Text style={{ color: Number(v || 0) > 0 ? '#52c41a' : '#bfbfbf' }}>{Number(v || 0).toFixed(2)} ₽</Text> },
+                { title: 'Просрочено', dataIndex: 'erc_overdue', key: 'od', width: 120, align: 'right' as const,
+                  render: (v: any) => Number(v || 0) > 0
+                    ? <Text strong style={{ color: '#cf1322' }}>{Number(v).toFixed(2)} ₽</Text>
+                    : <span style={{ color: '#bfbfbf' }}>—</span> },
+              ]}
+            />
+          </Card>
+        </>
+      )}
 
       {/* Системы и тарифы подъезда */}
       <Divider />

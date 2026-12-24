@@ -4765,6 +4765,13 @@ class BuildingViewSet(viewsets.ModelViewSet):
         from .finance_service import building_summary
         return Response(building_summary(building))
 
+    @action(detail=True, methods=['get'], url_path='payment_stats')
+    def payment_stats(self, request, pk=None):
+        """Начислено/оплачено по тарифу дома: сколько квартир платят, кто должен."""
+        building = self.get_object()
+        from .finance_service import building_payment_stats
+        return Response(building_payment_stats(building))
+
     @action(detail=True, methods=['post'])
     def auto_entrances(self, request, pk=None):
         """Авто-создание подъездов: разбивает квартиры поровну."""
@@ -9805,6 +9812,13 @@ class BuildingEntranceViewSet(viewsets.ModelViewSet):
         entrance = self.get_object()
         from .finance_service import entrance_summary
         return Response(entrance_summary(entrance))
+
+    @action(detail=True, methods=['get'], url_path='payment_stats')
+    def payment_stats(self, request, pk=None):
+        """Начислено/оплачено по тарифу подъезда и список должников."""
+        entrance = self.get_object()
+        from .finance_service import entrance_payment_stats
+        return Response(entrance_payment_stats(entrance))
 
 
 MONTH_NAMES_RU = ['', 'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',

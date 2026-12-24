@@ -401,3 +401,233 @@ def company_summary(company):
         'total': round(total, 2),
         'buildings': rows,
     }
+
+
+# ═════════════════════ СБОРЫ ПО ТАРИФУ (ФАКТ ОПЛАТЫ ПО ЕРЦ) ═════════════════════
+
+def _clients_with_erc(queryset):
+    """Клиенты + последние ЕРЦ-записи (начислено/оплачено/сальдо/период)."""
+    from django.db.models import OuterRef, Subquery
+
+    latest = ErcBillingRecord.objects.filter(
+        account__account_number=OuterRef('personal_account_number')
+    ).order_by('-period')
+    return queryset.annotate(
+        erc_charged=Subquery(latest.values('charged')[:1]),
+        erc_paid=Subquery(latest.values('paid')[:1]),
+        erc_end=Subquery(latest.values('balance_end')[:1]),
+        erc_period=Subquery(latest.values('period')[:1]),
+    )
+
+
+def _payment_status(charged, paid, end_balance):
+    """Статус оплаты квартиры по последней ЕРЦ-записи.
+
+    paid     — оплатил текущее начисление (сальдо «с лагом» в расчёт не берём)
+    debt     — есть просроченный долг (сальдо больше текущего начисления)
+    unpaid   — текущее начисление не оплачено, но просрочки пока нет
+    no_data  — ЕРЦ-записи нет
+    """
+    if charged is None:
+        return 'no_data'
+    charged = float(charged or 0)
+    paid = float(paid or 0)
+    end_balance = float(end_balance or 0)
+    overdue = end_balance - charged
+    if overdue > 0.009:
+        return 'debt'
+    if charged <= 0:
+        return 'paid' if end_balance <= 0.009 else 'debt'
+    if paid >= charged - 0.01:
+        return 'paid'
+    return 'unpaid'
+
+
+def _entrance_clients(entrance):
+    """Клиенты подъезда с лицевыми счетами (для статистики оплат)."""
+    base = Client.objects.filter(building_id=entrance.building_id, entrance=entrance)
+    rows = list(_clients_with_erc(base.exclude(personal_account_number='')))
+    if rows:
+        return rows
+    # У клиентов может быть не заполнен подъезд — берём по диапазону квартир
+    if not (entrance.apartment_from and entrance.apartment_to):
+        return []
+    try:
+        from_num, to_num = int(entrance.apartment_from), int(entrance.apartment_to)
+    except (TypeError, ValueError):
+        return []
+    qs = _clients_with_erc(
+        Client.objects.filter(building_id=entrance.building_id).exclude(personal_account_number='')
+    )
+    out = []
+    for c in qs:
+        try:
+            if from_num <= int(c.apartment) <= to_num:
+                out.append(c)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _payments_summary(clients, per_apartment):
+    """Сводка по списку клиентов: план по тарифу + факт оплаты по ЕРЦ."""
+    paid_count = debt_count = unpaid_count = no_data_count = 0
+    erc_charged = erc_paid = erc_debt = 0.0
+    period = None
+    rows = []
+    for c in clients:
+        charged = getattr(c, 'erc_charged', None)
+        paid = getattr(c, 'erc_paid', None)
+        end_balance = getattr(c, 'erc_end', None)
+        per = getattr(c, 'erc_period', None)
+        if per and (period is None or per > period):
+            period = per
+        status = _payment_status(charged, paid, end_balance)
+        if status == 'paid':
+            paid_count += 1
+        elif status == 'debt':
+            debt_count += 1
+        elif status == 'unpaid':
+            unpaid_count += 1
+        else:
+            no_data_count += 1
+        erc_charged += float(charged or 0)
+        erc_paid += float(paid or 0)
+        overdue = max(float(end_balance or 0) - float(charged or 0), 0.0)
+        erc_debt += overdue
+        rows.append({
+            'client_id': c.id,
+            'apartment': c.apartment or '',
+            'name': c.name,
+            'account': c.personal_account_number or '',
+            'status': status,
+            'erc_charged': round(float(charged or 0), 2),
+            'erc_paid': round(float(paid or 0), 2),
+            'erc_end': round(float(end_balance or 0), 2),
+            'erc_overdue': round(overdue, 2),
+            'per_apartment': round(per_apartment, 2),
+        })
+
+    total_apartments = len(rows)
+    accrued = round(per_apartment * total_apartments, 2)
+    paid_amount = round(per_apartment * paid_count, 2)
+    debt_amount = round(per_apartment * debt_count, 2)
+    percent = round(paid_amount / accrued * 100, 1) if accrued else 0.0
+
+    rows.sort(key=lambda r: (r['apartment'] or 'яяя', r['name'] or ''))
+    return {
+        'apartments_erc': total_apartments,
+        'per_apartment': round(per_apartment, 2),
+        'accrued': accrued,
+        'paid_amount': paid_amount,
+        'debt_amount': debt_amount,
+        'paid_count': paid_count,
+        'debt_count': debt_count,
+        'unpaid_count': unpaid_count,
+        'no_data_count': no_data_count,
+        'percent': percent,
+        'erc_charged': round(erc_charged, 2),
+        'erc_paid': round(erc_paid, 2),
+        'erc_debt': round(erc_debt, 2),
+        'period': period.isoformat() if hasattr(period, 'isoformat') else period,
+        'rows': rows,
+    }
+
+
+def entrance_payment_stats(entrance):
+    """Начислено/оплачено по тарифу подъезда (по клиентам ЕРЦ)."""
+    tariffs = apartment_tariffs(entrance.building, entrance)
+    per_apartment = round(sum(t['amount'] for t in tariffs), 2)
+    clients = _entrance_clients(entrance)
+    data = _payments_summary(clients, per_apartment)
+    data.update({
+        'entrance_id': entrance.id,
+        'number': entrance.number,
+        'tariffs': tariffs,
+    })
+    return data
+
+
+def building_payment_stats(building):
+    """Начислено/оплачено по тарифу дома: итог + по подъездам."""
+    from django.db.models import Q
+
+    building_tariffs = _active_building_systems(building)
+    per_default = round(sum(_tariff_amount(s) for s in building_tariffs), 2)
+
+    entrances = list(BuildingEntrance.objects.filter(building=building).order_by('number'))
+    entrance_rows = []
+    seen_client_ids = set()
+    debtor_rows = []
+    for e in entrances:
+        st = entrance_payment_stats(e)
+        for r in st['rows']:
+            seen_client_ids.add(r['client_id'])
+            if r['status'] == 'debt':
+                debtor_rows.append({**r, 'entrance_number': e.number})
+        entrance_rows.append({
+            'entrance_id': e.id,
+            'number': e.number,
+            'apartments_erc': st['apartments_erc'],
+            'per_apartment': st['per_apartment'],
+            'accrued': st['accrued'],
+            'paid_amount': st['paid_amount'],
+            'debt_amount': st['debt_amount'],
+            'paid_count': st['paid_count'],
+            'debt_count': st['debt_count'],
+            'unpaid_count': st['unpaid_count'],
+            'percent': st['percent'],
+            'erc_charged': st['erc_charged'],
+            'erc_paid': st['erc_paid'],
+            'erc_debt': st['erc_debt'],
+        })
+
+    # Клиенты дома без привязки к подъезду (или в подъездах без своих тарифов)
+    rest_qs = _clients_with_erc(
+        Client.objects.filter(Q(building=building)).exclude(personal_account_number='')
+    )
+    rest = [c for c in rest_qs if c.id not in seen_client_ids]
+    rest_sum = _payments_summary(rest, per_default)
+    for r in rest_sum['rows']:
+        # для "остальных" клиентов показываем тариф дома
+        if not r['per_apartment']:
+            r['per_apartment'] = per_default
+        if r['status'] == 'debt':
+            debtor_rows.append({**r, 'entrance_number': None})
+
+    def _sum(key):
+        return round(sum(r[key] for r in entrance_rows) + rest_sum[key], 2)
+
+    accrued = _sum('accrued')
+    paid_amount = _sum('paid_amount')
+    data = {
+        'building_id': building.id,
+        'address': str(building),
+        'period': rest_sum['period'] or next((r for r in entrance_rows if r.get('apartments_erc')), {}).get('period'),
+        'apartments_erc': int(_sum('apartments_erc')),
+        'per_apartment': per_default,
+        'accrued': accrued,
+        'paid_amount': paid_amount,
+        'debt_amount': _sum('debt_amount'),
+        'paid_count': int(_sum('paid_count')),
+        'debt_count': int(_sum('debt_count')),
+        'unpaid_count': int(_sum('unpaid_count')),
+        'percent': round(paid_amount / accrued * 100, 1) if accrued else 0.0,
+        'erc_charged': _sum('erc_charged'),
+        'erc_paid': _sum('erc_paid'),
+        'erc_debt': _sum('erc_debt'),
+        'entrances': entrance_rows,
+        'without_entrance': {
+            'apartments_erc': rest_sum['apartments_erc'],
+            'accrued': rest_sum['accrued'],
+            'paid_amount': rest_sum['paid_amount'],
+            'debt_amount': rest_sum['debt_amount'],
+            'paid_count': rest_sum['paid_count'],
+            'debt_count': rest_sum['debt_count'],
+            'unpaid_count': rest_sum['unpaid_count'],
+            'percent': rest_sum['percent'],
+        },
+        'rows': rest_sum['rows'],
+        'debtors': sorted(debtor_rows, key=lambda r: (str(r.get('entrance_number') or 'яя'), r['apartment'] or 'яяя', r['name'] or '')),
+    }
+    return data

@@ -38,6 +38,7 @@ const BuildingDetailPage: React.FC = () => {
   const [companies, setCompanies] = useState<any[]>([]);
   const [tariffs, setTariffs] = useState<any[]>([]);
   const [tariffSummary, setTariffSummary] = useState<any>(null);
+  const [payStats, setPayStats] = useState<any>(null);
   const [apartmentsList, setApartmentsList] = useState<any[]>([]);
 
   // Модалка системы
@@ -102,6 +103,10 @@ const BuildingDetailPage: React.FC = () => {
       api.get(`/buildings/${id}/tariff_summary/`)
         .then(r => setTariffSummary(r.data))
         .catch(() => setTariffSummary(null));
+      // Сборы по ЕРЦ: начислено / факт оплаты / должники
+      api.get(`/buildings/${id}/payment_stats/`)
+        .then(r => setPayStats(r.data))
+        .catch(() => setPayStats(null));
       // Загружаем квартиры (из реальных клиентов, не Apartment-модель)
       try {
         const aptRes = await api.get(`/buildings/${id}/resident_flats/`);
@@ -511,6 +516,106 @@ const BuildingDetailPage: React.FC = () => {
           <Text style={{ flex: 1, whiteSpace: 'pre-wrap' }}>{building.notes || '—'}</Text>
         </div>
       </Card>
+
+      {/* Сборы по ЕРЦ: начислено / оплачено / должники */}
+      {payStats && payStats.apartments_erc > 0 && (
+        <>
+          <Divider />
+          <Card
+            title="💵 Сборы по ЕРЦ (тариф)"
+            extra={payStats.period ? <Text type="secondary" style={{ fontSize: 12 }}>Данные ЕРЦ на {
+              (() => { const p = String(payStats.period).split('-'); return `${String(Number(p[1])).padStart(2, '0')}.${p[0]}`; })()
+            }</Text> : null}
+          >
+            <Space size="large" wrap style={{ marginBottom: 12 }}>
+              <div>
+                <Text type="secondary">Квартир по ЕРЦ</Text>
+                <div style={{ fontSize: 20, fontWeight: 700 }}>{payStats.apartments_erc}</div>
+              </div>
+              <div>
+                <Text type="secondary">Начислено</Text>
+                <div style={{ fontSize: 22, fontWeight: 700 }}>{Number(payStats.accrued || 0).toFixed(2)} ₽</div>
+              </div>
+              <div>
+                <Text type="secondary">Факт оплаты ({payStats.paid_count} кв.)</Text>
+                <div style={{ fontSize: 22, fontWeight: 700, color: '#52c41a' }}>
+                  {Number(payStats.paid_amount || 0).toFixed(2)} ₽
+                </div>
+              </div>
+              <div>
+                <Text type="secondary">Должники ({payStats.debt_count} кв.)</Text>
+                <div style={{ fontSize: 22, fontWeight: 700, color: payStats.debt_count ? '#cf1322' : undefined }}>
+                  {Number(payStats.debt_amount || 0).toFixed(2)} ₽
+                </div>
+              </div>
+              <div>
+                <Text type="secondary">Процент сбора</Text>
+                <Tag color={payStats.percent >= 90 ? 'green' : payStats.percent >= 70 ? 'orange' : 'red'} style={{ fontSize: 16 }}>
+                  {Number(payStats.percent || 0).toFixed(1)}%
+                </Tag>
+              </div>
+            </Space>
+            {payStats.erc_charged > 0 && (
+              <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 8 }}>
+                По файлам ЕРЦ: начислено {Number(payStats.erc_charged || 0).toFixed(2)} ₽,
+                оплачено {Number(payStats.erc_paid || 0).toFixed(2)} ₽,
+                просрочено {Number(payStats.erc_debt || 0).toFixed(2)} ₽
+              </Text>
+            )}
+            {payStats.entrances && payStats.entrances.length > 1 && (
+              <>
+                <Text strong>По подъездам</Text>
+                <Table
+                  style={{ marginBottom: 12 }}
+                  dataSource={payStats.entrances}
+                  rowKey="entrance_id"
+                  size="small"
+                  pagination={false}
+                  columns={[
+                    { title: 'Подъезд', dataIndex: 'number', key: 'n', width: 90,
+                      render: (v: any, r: any) => <Link to={`/entrances/${r.entrance_id}`}>№{v}</Link> },
+                    { title: 'Кв.', dataIndex: 'apartments_erc', key: 'kv', width: 70 },
+                    { title: 'С квартиры', dataIndex: 'per_apartment', key: 'pa', width: 110,
+                      render: (v: any) => `${Number(v || 0).toFixed(2)} ₽` },
+                    { title: 'Начислено', dataIndex: 'accrued', key: 'ac', width: 120, align: 'right' as const,
+                      render: (v: any) => `${Number(v || 0).toFixed(2)} ₽` },
+                    { title: 'Оплачено', dataIndex: 'paid_amount', key: 'pd', width: 120, align: 'right' as const,
+                      render: (v: any) => <Text strong style={{ color: '#52c41a' }}>{Number(v || 0).toFixed(2)} ₽</Text> },
+                    { title: 'Должники', key: 'db', width: 150,
+                      render: (_: any, r: any) => `${r.debt_count} кв. / ${Number(r.debt_amount || 0).toFixed(2)} ₽` },
+                    { title: '%', dataIndex: 'percent', key: 'pc', width: 80,
+                      render: (v: any) => <Tag color={Number(v) >= 90 ? 'green' : Number(v) >= 70 ? 'orange' : 'red'}>{Number(v || 0).toFixed(1)}%</Tag> },
+                  ]}
+                />
+              </>
+            )}
+            {payStats.debtors && payStats.debtors.length > 0 && (
+              <>
+                <Text strong>Должники ({payStats.debtors.length})</Text>
+                <Table
+                  style={{ marginTop: 8 }}
+                  dataSource={payStats.debtors}
+                  rowKey="client_id"
+                  size="small"
+                  pagination={{ pageSize: 15, showSizeChanger: false }}
+                  columns={[
+                    { title: 'Под.', dataIndex: 'entrance_number', key: 'ent', width: 60,
+                      render: (v: any) => v ? `№${v}` : '—' },
+                    { title: 'Кв.', dataIndex: 'apartment', key: 'ap', width: 70 },
+                    { title: 'Жилец', dataIndex: 'name', key: 'nm',
+                      render: (v: string, r: any) => <Link to={`/clients/${r.client_id}`}>{v || '—'}</Link> },
+                    { title: 'Л/с', dataIndex: 'account', key: 'acc', width: 140 },
+                    { title: 'Начислено ЕРЦ', dataIndex: 'erc_charged', key: 'ch', width: 130, align: 'right' as const,
+                      render: (v: any) => `${Number(v || 0).toFixed(2)} ₽` },
+                    { title: 'Просрочено', dataIndex: 'erc_overdue', key: 'od', width: 120, align: 'right' as const,
+                      render: (v: any) => <Text strong style={{ color: '#cf1322' }}>{Number(v || 0).toFixed(2)} ₽</Text> },
+                  ]}
+                />
+              </>
+            )}
+          </Card>
+        </>
+      )}
 
       {/* Системы и тарифы */}
       <Divider />
