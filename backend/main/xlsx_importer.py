@@ -320,6 +320,46 @@ def _normalize_address_by_house(raw_address: str, stats: dict = None) -> dict:
 
 # ─── Прямой парсер адресов ERC (Коммунар / СПб) ───────────────────
 
+def _split_house_part(text: str):
+    """Разбирает «домовую» часть адреса: дом, корпус/строение/литера.
+
+    Примеры:
+      «14 корп.1»               → ('14', '1')
+      «60 корп. 2 строение 1»   → ('60', '2')
+      «15/1 корп.А»             → ('15/1', 'А')
+      «д..1 лит. А»             → ('1', 'А')
+      «11 корп. 1 стр. 1»       → ('11', '1')
+    Возвращает None, если это не дом (например, просто номер квартиры).
+    """
+    t = (text or '').strip()
+    if not t:
+        return None
+    dm = re.search(r'д\.\.?\s*(\d+[а-яА-ЯA-Za-z]*)', t)
+    if dm:
+        house_part = dm.group(1)
+    else:
+        # 14, 14А, 15/1, 12-1 — в начале строки
+        hm = re.match(r'^(\d+(?:[/\-]\d+)?[а-яА-ЯA-Za-z]?)(?!\w)', t)
+        if not hm:
+            return None
+        house_part = hm.group(1)
+    building_part = ''
+    # Корпус: «корп. 3», «корп.А»
+    km = re.search(r'корп\.?\s*([0-9A-Za-zА-Яа-я]+)', t)
+    if km:
+        building_part = km.group(1)
+    # Строение / литера — если корпуса нет
+    if not building_part:
+        sm = re.search(r'(?:строение|стр\.?)\s*([0-9A-Za-zА-Яа-я]+)', t)
+        if sm:
+            building_part = sm.group(1)
+    if not building_part:
+        lm = re.search(r'лит\.?\s*([А-ЯA-Z])', t)
+        if lm:
+            building_part = lm.group(1)
+    return house_part, building_part
+
+
 def _parse_erc_address(raw_address: str) -> dict:
     """
     Парсит форматы:
@@ -401,9 +441,19 @@ def _parse_erc_address(raw_address: str) -> dict:
             street_raw = parts[1].strip()
             if street_raw in ('-', '', '—'):
                 street = ''
-            elif re.match(r'^\d+[а-яА-ЯA-Za-z]*$', street_raw):
+            elif re.match(r'^\d+[а-яА-ЯA-Za-z]*\s*$', street_raw):
                 street = ''
                 house = street_raw
+            elif re.match(
+                r'^\d+(?:[/\-]\d+)?[а-яА-ЯA-Za-z]?'
+                r'(?:\s*(?:корп\.?|стр\.?|строение|лит\.?)\s*[0-9A-Za-zА-Яа-я]+)*\s*$',
+                street_raw,
+            ):
+                # «Горбунки д, 14 корп.1, 1» — улицы нет, сразу дом с корпусом
+                street = ''
+                hp = _split_house_part(street_raw)
+                if hp:
+                    house, building = hp
             else:
                 st = street_raw
                 for suffix in ['ул', 'шоссе', 'ш', 'пр-кт', 'пер', 'наб', 'проезд', 'б-р', 'пл', 'аллея', 'мкр']:
@@ -425,33 +475,33 @@ def _parse_erc_address(raw_address: str) -> dict:
     # ── Определяем где дом и квартира ──
     remaining = parts[2:] if len(parts) >= 3 else []
 
+    def _parse_house_part(text: str):
+        return _split_house_part(text)
+
     for p in remaining:
         p = p.strip()
-
-        # Дом: «д..1 лит. А», «д 1А», «11 корп. 1 стр. 1»
-        dm = re.search(r'д\.\.?\s*(\d+[а-яА-ЯA-Za-z]*)', p)
-        if dm:
-            house = dm.group(1)
-            # Литера
-            lm = re.search(r'лит\.?\s*([А-ЯA-Z])', p)
-            if lm:
-                building = lm.group(1)
-            # Корпус
-            km = re.search(r'корп\.?\s*(\d+)', p)
-            if km:
-                building = km.group(1)
+        if not p:
             continue
 
+        # Дом (с корпусом/строением/литерой) — если ещё не определён
+        if not house:
+            hp = _parse_house_part(p)
+            if hp:
+                house, building = hp
+                continue
+
         # Просто число/число+буква — дом (если ещё нет) или квартира
-        num_match = re.match(r'^(\d+[а-яА-ЯA-Za-z]*)\s*$', p)
+        num_match = re.match(r'^(\d+[а-яА-ЯA-Za-z]?)\s*$', p)
         if num_match:
             val = num_match.group(1)
             if not house:
                 house = val
             else:
                 apartment = val
-        else:
-            # Может быть последним — квартира
+            continue
+
+        # Последний элемент может быть квартирой
+        if not apartment:
             num_end = re.search(r'(\d+[а-яА-ЯA-Za-z]*)$', p)
             if num_end:
                 apartment = num_end.group(1)
