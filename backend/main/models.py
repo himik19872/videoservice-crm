@@ -610,6 +610,9 @@ class Client(models.Model):
                                                 verbose_name=_('Сумма оплаченного долга'))
     erc_debt_paid_comment = models.TextField(blank=True, default='',
                                               verbose_name=_('Комментарий об оплате долга'))
+    erc_debt_since = models.DateField(null=True, blank=True,
+                                      verbose_name=_('Просрочка по ЕРЦ с'),
+                                      help_text='С какого периода у клиента есть просроченный долг (для предупреждения 3+ месяца)')
 
     # Банковские реквизиты клиента (для актов и УПД, если клиент — юрлицо)
     bank_name = models.CharField(max_length=300, blank=True, verbose_name=_('Банк'))

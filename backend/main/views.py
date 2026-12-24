@@ -1796,6 +1796,7 @@ class ClientViewSet(viewsets.ModelViewSet):
             'erc_debt_paid_by',
         ).annotate(
             erc_balance_end=Subquery(latest.values('balance_end')[:1]),
+            erc_charged=Subquery(latest.values('charged')[:1]),
             erc_period=Subquery(latest.values('period')[:1]),
             erc_record_id=Subquery(latest.values('id')[:1]),
         )
@@ -1848,9 +1849,11 @@ class ClientViewSet(viewsets.ModelViewSet):
         if region:
             queryset = queryset.filter(region=region)
 
-        # Фильтр «только должники по ЕРЦ» (?debt_only=true)
+        # Фильтр «только должники по ЕРЦ» (?debt_only=true):
+        # просроченный долг = сальдо больше текущего начисления (> 1 месяца)
         if self.request.query_params.get('debt_only', '').strip() == 'true':
-            queryset = queryset.filter(erc_balance_end__gt=0)
+            from django.db.models import F
+            queryset = queryset.filter(erc_balance_end__gt=F('erc_charged'))
 
         return queryset
 
@@ -2707,26 +2710,8 @@ class OrderViewSet(viewsets.ModelViewSet):
         return Response(OrderSerializer(order).data)
 
     def create(self, request, *args, **kwargs):
-        # Должникам по ЕРЦ заявки не создаём, пока диспетчер/кассир
-        # не отметит в карточке клиента, что долг оплачен
-        client_id = request.data.get('client_id')
-        if client_id:
-            from .models import Client as _Client
-            from .finance_service import is_debt_blocked
-            client_obj = _Client.objects.filter(id=client_id).first()
-            blocked, debt = is_debt_blocked(client_obj)
-            if blocked:
-                return Response({
-                    'error': (
-                        f"У клиента долг по ЕРЦ {debt['debt']:.2f} ₽ "
-                        f"(период {debt['period']}). Заявки не принимаются до оплаты долга. "
-                        'После оплаты отметьте это в карточке клиента.'
-                    ),
-                    'debt_blocked': True,
-                    'debt': debt['debt'],
-                    'debt_period': debt['period'],
-                }, status=status.HTTP_400_BAD_REQUEST)
-
+        # Долг по ЕРЦ больше не блокирует приём заявок —
+        # в карточке клиента только показывается предупреждение
         serializer = OrderCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         order = serializer.save(created_by=request.user)

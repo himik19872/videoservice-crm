@@ -10,6 +10,7 @@ from datetime import datetime
 
 from django.core.management.base import BaseCommand
 
+from main.finance_service import sync_debt_tracking
 from main.xlsx_importer import import_erc_update_only
 
 
@@ -41,4 +42,8 @@ class Command(BaseCommand):
                 f'{os.path.basename(path)}: +{stats.get("erc_created", 0)} ~{stats.get("erc_updated", 0)}'
             ))
 
+        res = sync_debt_tracking()
+        self.stdout.write(self.style.SUCCESS(
+            f'Сроки долга: зафиксировано {res["set"]}, сброшено {res["cleared"]}'
+        ))
         self.stdout.write(self.style.SUCCESS('ГОТОВО'))

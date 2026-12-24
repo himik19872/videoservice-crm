@@ -273,9 +273,11 @@ class ClientSerializer(serializers.ModelSerializer):
     entrance = serializers.PrimaryKeyRelatedField(queryset=BuildingEntrance.objects.all(), required=False, allow_null=True)
     # ── Долг по ЕРЦ и тарифы по дому/подъезду ──
     erc_debt = serializers.SerializerMethodField()
+    erc_debt_total = serializers.SerializerMethodField()
     erc_advance = serializers.SerializerMethodField()
     erc_debt_period = serializers.SerializerMethodField()
-    erc_debt_blocked = serializers.SerializerMethodField()
+    erc_debt_months = serializers.SerializerMethodField()
+    erc_debt_long = serializers.SerializerMethodField()
     erc_debt_paid_by_name = serializers.SerializerMethodField()
     tariff_list = serializers.SerializerMethodField()
     tariff_monthly = serializers.SerializerMethodField()
@@ -293,7 +295,8 @@ class ClientSerializer(serializers.ModelSerializer):
             'contract_type', 'erc_enabled', 'tariff', 'tariff_name', 'tariff_amount',
             'monthly_payment', 'source', 'notes', 'comment',
             'bank_name', 'bik', 'corr_account', 'settlement_account',
-            'erc_debt', 'erc_advance', 'erc_debt_period', 'erc_debt_blocked',
+            'erc_debt', 'erc_debt_total', 'erc_advance', 'erc_debt_period',
+            'erc_debt_months', 'erc_debt_long',
             'erc_debt_paid_at', 'erc_debt_paid_by', 'erc_debt_paid_by_name',
             'erc_debt_paid_amount', 'erc_debt_paid_comment',
             'tariff_list', 'tariff_monthly',
@@ -301,8 +304,9 @@ class ClientSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             'id', 'created_at', 'entrance_number', 'tariff_name', 'tariff_amount',
-            'management_company_name', 'erc_debt', 'erc_advance', 'erc_debt_period',
-            'erc_debt_blocked', 'erc_debt_paid_at', 'erc_debt_paid_by',
+            'management_company_name', 'erc_debt', 'erc_debt_total', 'erc_advance',
+            'erc_debt_period', 'erc_debt_months', 'erc_debt_long',
+            'erc_debt_paid_at', 'erc_debt_paid_by',
             'erc_debt_paid_by_name', 'erc_debt_paid_amount', 'erc_debt_paid_comment',
             'tariff_list', 'tariff_monthly',
         ]
@@ -320,14 +324,20 @@ class ClientSerializer(serializers.ModelSerializer):
     def get_erc_debt(self, obj):
         return self._debt(obj)['debt']
 
+    def get_erc_debt_total(self, obj):
+        return self._debt(obj)['debt_total']
+
     def get_erc_advance(self, obj):
         return self._debt(obj)['advance']
 
     def get_erc_debt_period(self, obj):
         return self._debt(obj)['period']
 
-    def get_erc_debt_blocked(self, obj):
-        return self._debt(obj)['blocked']
+    def get_erc_debt_months(self, obj):
+        return self._debt(obj)['months']
+
+    def get_erc_debt_long(self, obj):
+        return self._debt(obj)['debt_long']
 
     def get_erc_debt_paid_by_name(self, obj):
         return self._debt(obj)['marked_by']

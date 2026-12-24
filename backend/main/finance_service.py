@@ -42,17 +42,43 @@ def latest_billing_record(account_number):
     )
 
 
+def _months_since(since, today=None):
+    """Сколько полных месяцев прошло с даты (для срока долга)."""
+    if not since:
+        return 0
+    from datetime import date as _date
+    if isinstance(since, str):
+        try:
+            since = _date.fromisoformat(since[:10])
+        except Exception:
+            return 0
+    today = today or _date.today()
+    months = (today.year - since.year) * 12 + (today.month - since.month)
+    if today.day < since.day:
+        months -= 1
+    return max(months, 0)
+
+
 def debt_info(client, record=None):
     """Долг/переплата клиента по ЕРЦ + отметка «долг оплачен».
 
-    Возвращает словарь:
-      debt, advance, period, record_id, marked, marked_at, marked_by,
-      marked_comment, marked_amount, blocked
+    ЕРЦ считает сальдо «с месячным лагом»: жилец, оплативший квитанцию
+    текущего месяца, всё равно имеет сальдо = месячному начислению
+    (напр. сальдо 89 ₽ при начислено 89 и оплачено 89). Поэтому:
+      debt_total — сальдо на конец «как в квитанции»
+      debt — просроченная задолженность: сальдо за вычетом текущего начисления
+      months — сколько месяцев длится просроченный долг (с erc_debt_since)
+      debt_long — долг длится 3 месяца и больше
+
+    Возвращает словарь: debt, debt_total, advance, charged, period,
+      record_id, months, debt_long, marked, marked_at, marked_by,
+      marked_comment, marked_amount
     """
     empty = {
-        'debt': 0.0, 'advance': 0.0, 'period': None, 'record_id': None,
+        'debt': 0.0, 'debt_total': 0.0, 'advance': 0.0, 'charged': 0.0,
+        'period': None, 'record_id': None, 'months': 0, 'debt_long': False,
         'marked': False, 'marked_at': None, 'marked_by': '', 'marked_comment': '',
-        'marked_amount': None, 'blocked': False,
+        'marked_amount': None,
     }
     if client is None:
         return empty
@@ -60,6 +86,7 @@ def debt_info(client, record=None):
     # В списках клиентов баланс приходит аннотацией из queryset (без N+1)
     if hasattr(client, 'erc_balance_end'):
         balance = float(client.erc_balance_end or 0)
+        charged = float(getattr(client, 'erc_charged', 0) or 0)
         period = getattr(client, 'erc_period', None)
         record_id = getattr(client, 'erc_record_id', None)
     else:
@@ -67,10 +94,12 @@ def debt_info(client, record=None):
             record = latest_billing_record(getattr(client, 'personal_account_number', ''))
         if record is None:
             balance = None
+            charged = 0.0
             period = None
             record_id = None
         else:
             balance = float(record.balance_end or 0)
+            charged = float(record.charged or 0)
             period = record.period
             record_id = record.id
 
@@ -91,8 +120,10 @@ def debt_info(client, record=None):
         out.update(mark)
         return out
 
-    debt = round(max(balance, 0.0), 2)
+    debt_total = round(max(balance, 0.0), 2)
     advance = round(max(-balance, 0.0), 2)
+    # Просроченный долг: всё, что сверх текущего начисления
+    debt = round(max(balance - charged, 0.0), 2)
 
     # Отметка «долг оплачен» действует, если сделана не раньше периода
     # последней ЕРЦ-записи (при следующем импорте долг снова проверяется)
@@ -108,17 +139,26 @@ def debt_info(client, record=None):
         and client.erc_debt_paid_at.date() >= period_cmp
     )
 
+    months = _months_since(getattr(client, 'erc_debt_since', None))
+    # Долг 3+ месяца: либо по дате начала просрочки, либо по сумме —
+    # если накопилось больше двух месячных начислений сверх текущего
+    # (значит, не оплачено 3 месяца и больше)
+    long_by_amount = bool(charged > 0 and debt >= charged * 2 - 0.01)
+
     return {
         'debt': debt,
+        'debt_total': debt_total,
         'advance': advance,
+        'charged': round(charged, 2),
         'period': period.isoformat() if hasattr(period, 'isoformat') else period,
         'record_id': record_id,
+        'months': months,
+        'debt_long': bool(debt > 0 and not marked and (months >= 3 or long_by_amount)),
         'marked': marked,
         'marked_at': mark['marked_at'],
         'marked_by': mark['marked_by'],
         'marked_comment': mark['marked_comment'],
         'marked_amount': mark['marked_amount'],
-        'blocked': bool(debt > 0 and not marked),
     }
 
 
@@ -131,12 +171,55 @@ def _user_name(user):
         return ''
 
 
-def is_debt_blocked(client):
-    """Запрещено ли создавать заявку клиенту из-за долга по ЕРЦ."""
-    if client is None:
-        return False, debt_info(None)
-    info = debt_info(client)
-    return info['blocked'], info
+def sync_debt_tracking(batch=2000):
+    """Фиксирует дату начала просрочки по ЕРЦ (Client.erc_debt_since).
+
+    Вызывать после каждого импорта ЕРЦ: если у клиента появился просроченный
+    долг (сальдо больше текущего начисления) — запоминаем период, если долг
+    погашен — сбрасываем. По этой дате считается срок долга (3+ месяца).
+    """
+    from datetime import date as _date
+    from django.db.models import OuterRef, Subquery
+
+    latest = ErcBillingRecord.objects.filter(
+        account__account_number=OuterRef('personal_account_number')
+    ).order_by('-period')
+
+    qs = (
+        Client.objects.exclude(personal_account_number='')
+        .annotate(
+            bal=Subquery(latest.values('balance_end')[:1]),
+            ch=Subquery(latest.values('charged')[:1]),
+            per=Subquery(latest.values('period')[:1]),
+        )
+        .only('id', 'erc_debt_since')
+        .values_list('id', 'bal', 'ch', 'per', 'erc_debt_since')
+    )
+
+    to_set, to_clear = [], []
+    for cid, bal, ch, per, since in qs.iterator(chunk_size=batch):
+        if bal is None:
+            continue
+        overdue = float(bal or 0) - float(ch or 0)
+        if overdue > 0.009:
+            if since is None:
+                to_set.append((cid, per or _date.today()))
+        elif since is not None:
+            to_clear.append(cid)
+
+    from .models import Client as _Client
+    if to_set:
+        # разные даты периода — обновляем пачками по дате
+        by_date = {}
+        for cid, per in to_set:
+            by_date.setdefault(per, []).append(cid)
+        for per, ids in by_date.items():
+            _Client.objects.filter(id__in=ids, erc_debt_since__isnull=True).update(erc_debt_since=per)
+    if to_clear:
+        for i in range(0, len(to_clear), batch):
+            _Client.objects.filter(id__in=to_clear[i:i + batch]).update(erc_debt_since=None)
+
+    return {'set': len(to_set), 'cleared': len(to_clear)}
 
 
 # ═════════════════════════ ТАРИФЫ ═════════════════════════

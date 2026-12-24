@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Typography, Card, Descriptions, Tag, Space, Button, Divider, Tabs, Table, message, Spin, Empty, Modal, Form, Input, Select, Switch, InputNumber, Alert, Tooltip } from 'antd';
+import { Typography, Card, Descriptions, Tag, Space, Button, Divider, Tabs, Table, message, Spin, Empty, Modal, Form, Input, Select, Switch, InputNumber, Alert } from 'antd';
 import { ArrowLeftOutlined, EditOutlined, PlusOutlined, DollarOutlined, HomeOutlined, ApartmentOutlined, CalculatorOutlined, CheckCircleOutlined, WarningOutlined } from '@ant-design/icons';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import api from '../../services/api';
@@ -211,8 +211,7 @@ const ClientsDetailPage: React.FC = () => {
   // ── Отметка «долг оплачен» ──────────────────────────────────────
   const openDebtModal = () => {
     setDebtComment('');
-    setDebtAmount(client?.erc_debt ? Number(client.erc_debt) : null);
-    setDebtModal(true);
+    setDebtAmount(client?.erc_debt ? Number(client.erc_debt) : null);    setDebtModal(true);
   };
 
   const handleMarkDebtPaid = async () => {
@@ -287,20 +286,14 @@ const ClientsDetailPage: React.FC = () => {
           <Title level={3} style={{ margin: 0 }}>{client.full_name}</Title>
         </Space>
         <Space>
-          {client.erc_debt_blocked ? (
-            <Tooltip title={`Заявки не принимаются: долг по ЕРЦ ${Number(client.erc_debt || 0).toFixed(2)} ₽. После оплаты диспетчер отмечает «Долг оплачен».`}>
-              <Button type="primary" danger icon={<PlusOutlined />} disabled>Создать заявку</Button>
-            </Tooltip>
-          ) : (
-            <Button type="primary" icon={<PlusOutlined />} onClick={handleCreateOrder}>Создать заявку</Button>
-          )}
+          <Button type="primary" icon={<PlusOutlined />} onClick={handleCreateOrder}>Создать заявку</Button>
           <Button icon={<CalculatorOutlined />} onClick={handleCreateEstimate} title="Создать смету / КП для этого клиента">Создать КП</Button>
           <Button icon={<EditOutlined />} onClick={openEditModal}>Редактировать</Button>
         </Space>
       </Space>
 
-      {/* ДОЛГ ПО ЕРЦ — крупно, чтобы сразу было видно диспетчеру */}
-      {client.erc_debt_blocked && (
+      {/* ДОЛГ ПО ЕРЦ: 3+ месяца без оплаты — красное предупреждение */}
+      {client.erc_debt_long && (
         <Card
           style={{ marginBottom: 16, borderColor: '#ff4d4f', background: '#fff1f0' }}
           styles={{ body: { padding: '16px 20px' } }}
@@ -309,17 +302,20 @@ const ClientsDetailPage: React.FC = () => {
             <Space align="center" size="middle" wrap>
               <WarningOutlined style={{ fontSize: 36, color: '#cf1322' }} />
               <div>
-                <div style={{ fontSize: 13, color: '#8c8c8c', textTransform: 'uppercase', letterSpacing: 1 }}>
-                  Долг по ЕРЦ{client.erc_debt_period ? ` на ${(() => {
+                <div style={{ fontSize: 13, color: '#cf1322', textTransform: 'uppercase', letterSpacing: 1, fontWeight: 600 }}>
+                  ⚠ Долг по ЕРЦ — {Number(client.erc_debt_months || 0) >= 3
+                    ? `нет оплаты ${Number(client.erc_debt_months)} мес.`
+                    : 'более 3 месяцев без оплаты'}
+                </div>
+                <div style={{ fontSize: 42, fontWeight: 800, color: '#cf1322', lineHeight: 1.1 }}>
+                  {Number(client.erc_debt_total || 0).toFixed(2)} ₽
+                </div>
+                <div style={{ fontSize: 13, color: '#cf1322' }}>
+                  Просрочено {Number(client.erc_debt || 0).toFixed(2)} ₽ (без текущего начисления)
+                  {client.erc_debt_period ? `. Данные ЕРЦ на ${(() => {
                     const p = String(client.erc_debt_period).split('-');
                     return `${String(Number(p[1])).padStart(2, '0')}.${p[0]}`;
                   })()}` : ''}
-                </div>
-                <div style={{ fontSize: 42, fontWeight: 800, color: '#cf1322', lineHeight: 1.1 }}>
-                  {Number(client.erc_debt || 0).toFixed(2)} ₽
-                </div>
-                <div style={{ fontSize: 13, color: '#cf1322' }}>
-                  Заявки не принимаются до оплаты долга. Если клиент оплатил — отметьте это кнопкой справа.
                 </div>
               </div>
             </Space>
@@ -332,8 +328,28 @@ const ClientsDetailPage: React.FC = () => {
         </Card>
       )}
 
+      {/* Просроченный долг меньше 3 месяцев — мягкое предупреждение */}
+      {!client.erc_debt_long && Number(client.erc_debt || 0) > 0 && !client.erc_debt_paid_at && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message={`Просроченная задолженность по ЕРЦ: ${Number(client.erc_debt || 0).toFixed(2)} ₽`}
+          description={
+            <div style={{ fontSize: 13 }}>
+              Сальдо по ЕРЦ: {Number(client.erc_debt_total || 0).toFixed(2)} ₽ (без текущего начисления —{' '}
+              {Number(client.erc_debt || 0).toFixed(2)} ₽).
+              {Number(client.erc_debt_months || 0) > 0 && ` Долг длится ${Number(client.erc_debt_months)} мес.`}
+              {canMarkDebt && (
+                <Button size="small" style={{ marginLeft: 8 }} onClick={openDebtModal}>Долг оплачен</Button>
+              )}
+            </div>
+          }
+        />
+      )}
+
       {/* Долг отмечен оплаченным — показываем кто/когда/комментарий */}
-      {!client.erc_debt_blocked && client.erc_debt_paid_at && Number(client.erc_debt || 0) > 0 && (
+      {client.erc_debt_paid_at && Number(client.erc_debt || 0) > 0 && (
         <Alert
           type="warning"
           showIcon
@@ -588,11 +604,11 @@ const ClientsDetailPage: React.FC = () => {
           type="info"
           showIcon
           style={{ marginBottom: 12 }}
-          message={`Долг по ЕРЦ: ${Number(client.erc_debt || 0).toFixed(2)} ₽${client.erc_debt_period ? ` (период ${(() => {
+          message={`Просроченный долг по ЕРЦ: ${Number(client.erc_debt || 0).toFixed(2)} ₽ (сальдо ${Number(client.erc_debt_total || 0).toFixed(2)} ₽)${client.erc_debt_period ? `, данные на ${(() => {
             const p = String(client.erc_debt_period).split('-');
             return `${String(Number(p[1])).padStart(2, '0')}.${p[0]}`;
-          })()})` : ''}`}
-          description="После отметки заявки клиенту снова можно создавать. При следующем импорте ЕРЦ с новым долгом отметка перестанет действовать."
+          })()}` : ''}`}
+          description="Отметка снимает предупреждение о долге до следующего импорта ЕРЦ: если долг останется — предупреждение появится снова."
         />
         <div style={{ marginBottom: 8 }}>
           <Text strong>Сумма оплаты, ₽</Text>

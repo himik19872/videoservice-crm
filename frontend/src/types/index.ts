@@ -64,9 +64,11 @@ export interface Client {
   notes?: string;
   // ── Долг по ЕРЦ (последний период) ──
   erc_debt?: number;
+  erc_debt_total?: number;
   erc_advance?: number;
   erc_debt_period?: string | null;
-  erc_debt_blocked?: boolean;
+  erc_debt_months?: number;
+  erc_debt_long?: boolean;
   erc_debt_paid_at?: string | null;
   erc_debt_paid_by?: number | null;
   erc_debt_paid_by_name?: string;

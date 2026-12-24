@@ -416,10 +416,13 @@ const ClientsPage: React.FC = () => {
       render: (_: any, record: Client) => {
         const debt = Number(record.erc_debt || 0);
         if (debt <= 0) return <span style={{ color: '#bfbfbf' }}>—</span>;
-        if (record.erc_debt_paid_at && !record.erc_debt_blocked) {
+        if (record.erc_debt_paid_at) {
           return <Tag color="orange">{debt.toFixed(2)} ₽ (оплач.)</Tag>;
         }
-        return <Tag color="red">{debt.toFixed(2)} ₽</Tag>;
+        if (record.erc_debt_long) {
+          return <Tag color="red">{debt.toFixed(2)} ₽ · {Number(record.erc_debt_months || 0)} мес.</Tag>;
+        }
+        return <Tag color="orange">{debt.toFixed(2)} ₽</Tag>;
       },
     },
     {
