@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Typography, Card, Descriptions, Tag, Space, Button, Divider, Table, message, Spin, List, Modal, Form, Select, InputNumber, Input, Popconfirm } from 'antd';
+import { Typography, Card, Descriptions, Tag, Space, Button, Divider, Table, message, Spin, List, Modal, Form, Select, InputNumber, Input, Popconfirm, Alert } from 'antd';
 import { ArrowLeftOutlined, HomeOutlined, UserOutlined, EditOutlined, PlusOutlined, DeleteOutlined } from '@ant-design/icons';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import api from '../services/api';
@@ -165,43 +165,83 @@ const EntranceDetailPage: React.FC = () => {
                 <Text type="secondary">Квартир по ЕРЦ</Text>
                 <div style={{ fontSize: 20, fontWeight: 700 }}>{payStats.apartments_erc}</div>
               </div>
-              <div>
-                <Text type="secondary">Тариф с квартиры</Text>
-                <div style={{ fontSize: 20, fontWeight: 700, color: '#1677ff' }}>
-                  {Number(payStats.per_apartment || 0).toFixed(2)} ₽
-                </div>
-              </div>
-              <div>
-                <Text type="secondary">Начислено</Text>
-                <div style={{ fontSize: 22, fontWeight: 700 }}>{Number(payStats.accrued || 0).toFixed(2)} ₽</div>
-              </div>
-              <div>
-                <Text type="secondary">Факт оплаты ({payStats.paid_count} кв.)</Text>
-                <div style={{ fontSize: 22, fontWeight: 700, color: '#52c41a' }}>
-                  {Number(payStats.paid_amount || 0).toFixed(2)} ₽
-                </div>
-              </div>
-              <div>
-                <Text type="secondary">Должники ({payStats.debt_count} кв.)</Text>
-                <div style={{ fontSize: 22, fontWeight: 700, color: payStats.debt_count ? '#cf1322' : undefined }}>
-                  {Number(payStats.debt_amount || 0).toFixed(2)} ₽
-                </div>
-              </div>
-              <div>
-                <Text type="secondary">Процент сбора</Text>
-                <div style={{ fontSize: 22, fontWeight: 700 }}>
-                  <Tag color={payStats.percent >= 90 ? 'green' : payStats.percent >= 70 ? 'orange' : 'red'} style={{ fontSize: 16 }}>
-                    {Number(payStats.percent || 0).toFixed(1)}%
-                  </Tag>
-                </div>
-              </div>
+              {payStats.mode === 'tariff' ? (
+                <>
+                  <div>
+                    <Text type="secondary">Тариф с квартиры</Text>
+                    <div style={{ fontSize: 20, fontWeight: 700, color: '#1677ff' }}>
+                      {Number(payStats.per_apartment || 0).toFixed(2)} ₽
+                    </div>
+                  </div>
+                  <div>
+                    <Text type="secondary">Начислено</Text>
+                    <div style={{ fontSize: 22, fontWeight: 700 }}>{Number(payStats.accrued || 0).toFixed(2)} ₽</div>
+                  </div>
+                  <div>
+                    <Text type="secondary">Факт оплаты ({payStats.paid_count} кв.)</Text>
+                    <div style={{ fontSize: 22, fontWeight: 700, color: '#52c41a' }}>
+                      {Number(payStats.paid_amount || 0).toFixed(2)} ₽
+                    </div>
+                  </div>
+                  <div>
+                    <Text type="secondary">Должники ({payStats.debt_count} кв.)</Text>
+                    <div style={{ fontSize: 22, fontWeight: 700, color: payStats.debt_count ? '#cf1322' : undefined }}>
+                      {Number(payStats.debt_amount || 0).toFixed(2)} ₽
+                    </div>
+                  </div>
+                  <div>
+                    <Text type="secondary">Процент сбора</Text>
+                    <div style={{ fontSize: 22, fontWeight: 700 }}>
+                      <Tag color={payStats.percent >= 90 ? 'green' : payStats.percent >= 70 ? 'orange' : 'red'} style={{ fontSize: 16 }}>
+                        {Number(payStats.percent || 0).toFixed(1)}%
+                      </Tag>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <Text type="secondary">Начислено по ЕРЦ</Text>
+                    <div style={{ fontSize: 22, fontWeight: 700 }}>{Number(payStats.erc_charged || 0).toFixed(2)} ₽</div>
+                  </div>
+                  <div>
+                    <Text type="secondary">Оплачено по ЕРЦ ({payStats.paid_count} кв.)</Text>
+                    <div style={{ fontSize: 22, fontWeight: 700, color: '#52c41a' }}>
+                      {Number(payStats.erc_paid || 0).toFixed(2)} ₽
+                    </div>
+                  </div>
+                  <div>
+                    <Text type="secondary">Не оплачено ({payStats.debt_count} кв.)</Text>
+                    <div style={{ fontSize: 22, fontWeight: 700, color: payStats.debt_count ? '#cf1322' : undefined }}>
+                      {Number(payStats.erc_debt || 0).toFixed(2)} ₽
+                    </div>
+                  </div>
+                  <div>
+                    <Text type="secondary">Процент сбора</Text>
+                    <div style={{ fontSize: 22, fontWeight: 700 }}>
+                      <Tag color={payStats.percent_erc >= 90 ? 'green' : payStats.percent_erc >= 70 ? 'orange' : 'red'} style={{ fontSize: 16 }}>
+                        {Math.min(Number(payStats.percent_erc || 0), 100).toFixed(1)}%
+                      </Tag>
+                    </div>
+                  </div>
+                </>
+              )}
             </Space>
-            {payStats.erc_charged > 0 && (
+            {payStats.mode === 'tariff' && payStats.erc_charged > 0 && (
               <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 8 }}>
                 По файлам ЕРЦ: начислено {Number(payStats.erc_charged || 0).toFixed(2)} ₽,
                 оплачено {Number(payStats.erc_paid || 0).toFixed(2)} ₽,
                 просрочено {Number(payStats.erc_debt || 0).toFixed(2)} ₽
               </Text>
+            )}
+            {payStats.mode !== 'tariff' && (
+              <Alert
+                type="info"
+                showIcon
+                style={{ marginBottom: 12 }}
+                message="Тариф подъезда не задан — суммы показаны по данным ЕРЦ"
+                description="Чтобы считать сборы по тарифу (тариф × количество квартир), добавьте систему в блоке «Системы и тарифы подъезда» ниже."
+              />
             )}
             <Table
               dataSource={payStats.rows || []}

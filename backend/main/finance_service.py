@@ -513,11 +513,13 @@ def _payments_summary(clients, per_apartment):
     paid_amount = round(per_apartment * paid_count, 2)
     debt_amount = round(per_apartment * debt_count, 2)
     percent = round(paid_amount / accrued * 100, 1) if accrued else 0.0
+    percent_erc = round(erc_paid / erc_charged * 100, 1) if erc_charged else 0.0
 
     rows.sort(key=lambda r: (r['apartment'] or 'яяя', r['name'] or ''))
     return {
         'apartments_erc': total_apartments,
         'per_apartment': round(per_apartment, 2),
+        'mode': 'tariff' if per_apartment > 0 else 'erc',
         'accrued': accrued,
         'paid_amount': paid_amount,
         'debt_amount': debt_amount,
@@ -526,6 +528,7 @@ def _payments_summary(clients, per_apartment):
         'unpaid_count': unpaid_count,
         'no_data_count': no_data_count,
         'percent': percent,
+        'percent_erc': percent_erc,
         'erc_charged': round(erc_charged, 2),
         'erc_paid': round(erc_paid, 2),
         'erc_debt': round(erc_debt, 2),
@@ -570,6 +573,7 @@ def building_payment_stats(building):
             'number': e.number,
             'apartments_erc': st['apartments_erc'],
             'per_apartment': st['per_apartment'],
+            'mode': st['mode'],
             'accrued': st['accrued'],
             'paid_amount': st['paid_amount'],
             'debt_amount': st['debt_amount'],
@@ -577,9 +581,11 @@ def building_payment_stats(building):
             'debt_count': st['debt_count'],
             'unpaid_count': st['unpaid_count'],
             'percent': st['percent'],
+            'percent_erc': st['percent_erc'],
             'erc_charged': st['erc_charged'],
             'erc_paid': st['erc_paid'],
             'erc_debt': st['erc_debt'],
+            'period': st['period'],
         })
 
     # Клиенты дома без привязки к подъезду (или в подъездах без своих тарифов)
@@ -600,12 +606,16 @@ def building_payment_stats(building):
 
     accrued = _sum('accrued')
     paid_amount = _sum('paid_amount')
+    erc_charged = _sum('erc_charged')
+    erc_paid = _sum('erc_paid')
+    has_tariff = bool(per_default > 0 or any(r['per_apartment'] > 0 for r in entrance_rows))
     data = {
         'building_id': building.id,
         'address': str(building),
-        'period': rest_sum['period'] or next((r for r in entrance_rows if r.get('apartments_erc')), {}).get('period'),
+        'period': rest_sum['period'] or next((r['period'] for r in entrance_rows if r.get('period')), None),
         'apartments_erc': int(_sum('apartments_erc')),
         'per_apartment': per_default,
+        'mode': 'tariff' if has_tariff else 'erc',
         'accrued': accrued,
         'paid_amount': paid_amount,
         'debt_amount': _sum('debt_amount'),
@@ -613,8 +623,9 @@ def building_payment_stats(building):
         'debt_count': int(_sum('debt_count')),
         'unpaid_count': int(_sum('unpaid_count')),
         'percent': round(paid_amount / accrued * 100, 1) if accrued else 0.0,
-        'erc_charged': _sum('erc_charged'),
-        'erc_paid': _sum('erc_paid'),
+        'percent_erc': round(erc_paid / erc_charged * 100, 1) if erc_charged else 0.0,
+        'erc_charged': erc_charged,
+        'erc_paid': erc_paid,
         'erc_debt': _sum('erc_debt'),
         'entrances': entrance_rows,
         'without_entrance': {

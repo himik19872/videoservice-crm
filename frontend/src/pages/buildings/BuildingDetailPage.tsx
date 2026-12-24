@@ -532,35 +532,73 @@ const BuildingDetailPage: React.FC = () => {
                 <Text type="secondary">Квартир по ЕРЦ</Text>
                 <div style={{ fontSize: 20, fontWeight: 700 }}>{payStats.apartments_erc}</div>
               </div>
-              <div>
-                <Text type="secondary">Начислено</Text>
-                <div style={{ fontSize: 22, fontWeight: 700 }}>{Number(payStats.accrued || 0).toFixed(2)} ₽</div>
-              </div>
-              <div>
-                <Text type="secondary">Факт оплаты ({payStats.paid_count} кв.)</Text>
-                <div style={{ fontSize: 22, fontWeight: 700, color: '#52c41a' }}>
-                  {Number(payStats.paid_amount || 0).toFixed(2)} ₽
-                </div>
-              </div>
-              <div>
-                <Text type="secondary">Должники ({payStats.debt_count} кв.)</Text>
-                <div style={{ fontSize: 22, fontWeight: 700, color: payStats.debt_count ? '#cf1322' : undefined }}>
-                  {Number(payStats.debt_amount || 0).toFixed(2)} ₽
-                </div>
-              </div>
-              <div>
-                <Text type="secondary">Процент сбора</Text>
-                <Tag color={payStats.percent >= 90 ? 'green' : payStats.percent >= 70 ? 'orange' : 'red'} style={{ fontSize: 16 }}>
-                  {Number(payStats.percent || 0).toFixed(1)}%
-                </Tag>
-              </div>
+              {payStats.mode === 'tariff' ? (
+                <>
+                  <div>
+                    <Text type="secondary">Начислено</Text>
+                    <div style={{ fontSize: 22, fontWeight: 700 }}>{Number(payStats.accrued || 0).toFixed(2)} ₽</div>
+                  </div>
+                  <div>
+                    <Text type="secondary">Факт оплаты ({payStats.paid_count} кв.)</Text>
+                    <div style={{ fontSize: 22, fontWeight: 700, color: '#52c41a' }}>
+                      {Number(payStats.paid_amount || 0).toFixed(2)} ₽
+                    </div>
+                  </div>
+                  <div>
+                    <Text type="secondary">Должники ({payStats.debt_count} кв.)</Text>
+                    <div style={{ fontSize: 22, fontWeight: 700, color: payStats.debt_count ? '#cf1322' : undefined }}>
+                      {Number(payStats.debt_amount || 0).toFixed(2)} ₽
+                    </div>
+                  </div>
+                  <div>
+                    <Text type="secondary">Процент сбора</Text>
+                    <Tag color={payStats.percent >= 90 ? 'green' : payStats.percent >= 70 ? 'orange' : 'red'} style={{ fontSize: 16 }}>
+                      {Number(payStats.percent || 0).toFixed(1)}%
+                    </Tag>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <Text type="secondary">Начислено по ЕРЦ</Text>
+                    <div style={{ fontSize: 22, fontWeight: 700 }}>{Number(payStats.erc_charged || 0).toFixed(2)} ₽</div>
+                  </div>
+                  <div>
+                    <Text type="secondary">Оплачено по ЕРЦ ({payStats.paid_count} кв.)</Text>
+                    <div style={{ fontSize: 22, fontWeight: 700, color: '#52c41a' }}>
+                      {Number(payStats.erc_paid || 0).toFixed(2)} ₽
+                    </div>
+                  </div>
+                  <div>
+                    <Text type="secondary">Не оплачено ({payStats.debt_count} кв.)</Text>
+                    <div style={{ fontSize: 22, fontWeight: 700, color: payStats.debt_count ? '#cf1322' : undefined }}>
+                      {Number(payStats.erc_debt || 0).toFixed(2)} ₽
+                    </div>
+                  </div>
+                  <div>
+                    <Text type="secondary">Процент сбора</Text>
+                    <Tag color={payStats.percent_erc >= 90 ? 'green' : payStats.percent_erc >= 70 ? 'orange' : 'red'} style={{ fontSize: 16 }}>
+                      {Math.min(Number(payStats.percent_erc || 0), 100).toFixed(1)}%
+                    </Tag>
+                  </div>
+                </>
+              )}
             </Space>
-            {payStats.erc_charged > 0 && (
+            {payStats.mode === 'tariff' && payStats.erc_charged > 0 && (
               <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 8 }}>
                 По файлам ЕРЦ: начислено {Number(payStats.erc_charged || 0).toFixed(2)} ₽,
                 оплачено {Number(payStats.erc_paid || 0).toFixed(2)} ₽,
                 просрочено {Number(payStats.erc_debt || 0).toFixed(2)} ₽
               </Text>
+            )}
+            {payStats.mode !== 'tariff' && (
+              <Alert
+                type="info"
+                showIcon
+                style={{ marginBottom: 12 }}
+                message="Тариф дома не задан — суммы показаны по данным ЕРЦ"
+                description="Чтобы считать сборы по тарифу (тариф × количество квартир), добавьте систему в блоке «Системы и тарифы» ниже."
+              />
             )}
             {payStats.entrances && payStats.entrances.length > 1 && (
               <>
@@ -577,14 +615,19 @@ const BuildingDetailPage: React.FC = () => {
                     { title: 'Кв.', dataIndex: 'apartments_erc', key: 'kv', width: 70 },
                     { title: 'С квартиры', dataIndex: 'per_apartment', key: 'pa', width: 110,
                       render: (v: any) => `${Number(v || 0).toFixed(2)} ₽` },
-                    { title: 'Начислено', dataIndex: 'accrued', key: 'ac', width: 120, align: 'right' as const,
-                      render: (v: any) => `${Number(v || 0).toFixed(2)} ₽` },
-                    { title: 'Оплачено', dataIndex: 'paid_amount', key: 'pd', width: 120, align: 'right' as const,
-                      render: (v: any) => <Text strong style={{ color: '#52c41a' }}>{Number(v || 0).toFixed(2)} ₽</Text> },
+                    { title: 'Начислено', key: 'ac', width: 120, align: 'right' as const,
+                      render: (_: any, r: any) => `${Number(r.mode === 'tariff' ? r.accrued : r.erc_charged || 0).toFixed(2)} ₽` },
+                    { title: 'Оплачено', key: 'pd', width: 120, align: 'right' as const,
+                      render: (_: any, r: any) => <Text strong style={{ color: '#52c41a' }}>
+                        {Number(r.mode === 'tariff' ? r.paid_amount : r.erc_paid || 0).toFixed(2)} ₽
+                      </Text> },
                     { title: 'Должники', key: 'db', width: 150,
-                      render: (_: any, r: any) => `${r.debt_count} кв. / ${Number(r.debt_amount || 0).toFixed(2)} ₽` },
-                    { title: '%', dataIndex: 'percent', key: 'pc', width: 80,
-                      render: (v: any) => <Tag color={Number(v) >= 90 ? 'green' : Number(v) >= 70 ? 'orange' : 'red'}>{Number(v || 0).toFixed(1)}%</Tag> },
+                      render: (_: any, r: any) => `${r.debt_count} кв. / ${Number(r.mode === 'tariff' ? r.debt_amount : r.erc_debt || 0).toFixed(2)} ₽` },
+                    { title: '%', key: 'pc', width: 80,
+                      render: (_: any, r: any) => {
+                        const p = Number(r.mode === 'tariff' ? r.percent : r.percent_erc || 0);
+                        return <Tag color={p >= 90 ? 'green' : p >= 70 ? 'orange' : 'red'}>{Math.min(p, 100).toFixed(1)}%</Tag>;
+                      } },
                   ]}
                 />
               </>
