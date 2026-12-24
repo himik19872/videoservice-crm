@@ -387,6 +387,34 @@ class BuildingSystem(models.Model):
         return f'{self.get_system_type_display()} — {self.building}'
 
 
+class EntranceSystem(models.Model):
+    """Система (тариф) подъезда: домофон, видеонаблюдение и т.д.
+
+    Позволяет задать свои тарифы конкретному подъезду — они перекрывают
+    тарифы дома (как в ТСЖ, где в разных подъездах разные условия).
+    """
+    entrance = models.ForeignKey('BuildingEntrance', on_delete=models.CASCADE,
+                                 related_name='systems', verbose_name=_('Подъезд'))
+    system_type = models.CharField(max_length=30, choices=BuildingSystem.SYSTEM_TYPES,
+                                    verbose_name=_('Тип системы'))
+    tariff = models.ForeignKey('Tariff', on_delete=models.SET_NULL, null=True, blank=True,
+                               verbose_name=_('Тариф'))
+    monthly_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0,
+                                          verbose_name=_('Сумма в месяц с подъезда'))
+    notes = models.TextField(blank=True, default='', verbose_name=_('Примечания'))
+    is_active = models.BooleanField(default=True, verbose_name=_('Активна'))
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name=_('Создана'))
+
+    class Meta:
+        verbose_name = _('Система подъезда')
+        verbose_name_plural = _('Системы подъездов')
+        ordering = ['entrance', 'system_type']
+        unique_together = ['entrance', 'system_type']
+
+    def __str__(self):
+        return f'{self.get_system_type_display()} — {self.entrance}'
+
+
 class Tariff(models.Model):
     """Тариф на обслуживание (ежемесячный платёж с квартиры)."""
     name = models.CharField(max_length=200, verbose_name=_('Название тарифа'))
@@ -571,6 +599,17 @@ class Client(models.Model):
     comment = models.TextField(blank=True, default='', verbose_name=_('Комментарий'))
     is_active = models.BooleanField(default=True, verbose_name=_('Активен'), help_text=_('Снимите галочку для умерших/съехавших — они исключаются из статистики'))
     apartment_obj = models.ForeignKey('Apartment', on_delete=models.SET_NULL, null=True, blank=True, related_name='residents', verbose_name=_('Квартира (объект)'))
+
+    # ── Долг по ЕРЦ: отметка «долг оплачен» (ставит диспетчер/кассир) ──
+    erc_debt_paid_at = models.DateTimeField(null=True, blank=True,
+                                             verbose_name=_('Долг ЕРЦ отмечен оплаченным'))
+    erc_debt_paid_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+                                          related_name='erc_debt_paid_marks',
+                                          verbose_name=_('Кто отметил оплату долга'))
+    erc_debt_paid_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True,
+                                                verbose_name=_('Сумма оплаченного долга'))
+    erc_debt_paid_comment = models.TextField(blank=True, default='',
+                                              verbose_name=_('Комментарий об оплате долга'))
 
     # Банковские реквизиты клиента (для актов и УПД, если клиент — юрлицо)
     bank_name = models.CharField(max_length=300, blank=True, verbose_name=_('Банк'))

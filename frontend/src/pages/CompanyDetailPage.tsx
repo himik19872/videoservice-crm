@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import {
   Typography, Card, Descriptions, Tag, Space, Button, Divider, Table, List,
   message, Spin, Modal, Form, Input, InputNumber, Select, Popconfirm, Tabs, Alert, Image, Checkbox,
-  Upload, DatePicker,
+  Upload, DatePicker, Empty,
 } from 'antd';
 import {
   ArrowLeftOutlined, PlusOutlined, EditOutlined, DeleteOutlined,
@@ -59,6 +59,7 @@ const CompanyDetailPage: React.FC = () => {
   const [contracts, setContracts] = useState<any[]>([]);
   const [billing, setBilling] = useState<any>({ year: dayjs().year(), rows: [], totals: { charged: 0, paid: 0, debt: 0 } });
   const [billingYear, setBillingYear] = useState<number>(dayjs().year());
+  const [tariffSummary, setTariffSummary] = useState<any>(null);
 
   // Модалки
   const [editOpen, setEditOpen] = useState(false);
@@ -118,6 +119,9 @@ const CompanyDetailPage: React.FC = () => {
       setAllBuildings(abRes.data.results || abRes.data || []);
       setTariffs(tRes.data.results || tRes.data || []);
       await fetchBilling(billingYear);
+      api.get(`/management-companies/${id}/tariff_summary/`)
+        .then(r => setTariffSummary(r.data))
+        .catch(() => setTariffSummary(null));
     } catch { message.error('Ошибка загрузки'); navigate('/management-companies'); }
     finally { setLoading(false); }
   };
@@ -391,6 +395,62 @@ const CompanyDetailPage: React.FC = () => {
                     </Popconfirm>
                   </Space> },
               ]} locale={{ emptyText: 'Нет привязанных домов' }} />
+          </div>
+        },
+
+        // ═══ Доходы по тарифам ═══
+        {
+          key: 'tariffs', label: `💵 Доходы по тарифам`,
+          children: <div>
+            {!tariffSummary ? <Empty description="Нет данных. Задайте тарифы в карточках домов / подъездов." /> : (
+              <>
+                <Alert
+                  type="info"
+                  showIcon
+                  style={{ marginBottom: 12 }}
+                  message={
+                    <span>
+                      Плановый доход с домов УК: <b style={{ fontSize: 18, color: '#52c41a' }}>
+                        {Number(tariffSummary.total || 0).toFixed(2)} ₽/мес
+                      </b> ({tariffSummary.buildings_count} домов)
+                    </span>
+                  }
+                  description="Сумма = тариф с квартиры × количество квартир (в подъезде — по его тарифам, если заданы, иначе — по тарифам дома)."
+                />
+                <Table
+                  dataSource={tariffSummary.buildings || []}
+                  rowKey="building_id"
+                  size="small"
+                  pagination={{ pageSize: 30 }}
+                  locale={{ emptyText: 'У домов УК не заданы тарифы' }}
+                  columns={[
+                    { title: 'Дом', key: 'addr', render: (_: any, r: any) =>
+                      <Link to={`/buildings/${r.building_id}`}>{r.address}</Link> },
+                    { title: 'Подъездов', dataIndex: 'entrances_count', key: 'ent', width: 100, align: 'right' as const },
+                    { title: 'Квартир', dataIndex: 'apartments_count', key: 'kv', width: 90, align: 'right' as const },
+                    { title: 'С квартиры', dataIndex: 'per_apartment', key: 'pa', width: 120, align: 'right' as const,
+                      render: (v: any) => `${Number(v || 0).toFixed(2)} ₽` },
+                    { title: 'В месяц', dataIndex: 'total', key: 'tot', width: 140, align: 'right' as const,
+                      render: (v: any) => <Text strong style={{ color: Number(v || 0) > 0 ? '#52c41a' : undefined }}>
+                        {Number(v || 0).toFixed(2)} ₽
+                      </Text> },
+                  ]}
+                  summary={() => (
+                    <Table.Summary.Row>
+                      <Table.Summary.Cell index={0}><Text strong>Итого</Text></Table.Summary.Cell>
+                      <Table.Summary.Cell index={1} />
+                      <Table.Summary.Cell index={2} />
+                      <Table.Summary.Cell index={3} />
+                      <Table.Summary.Cell index={4} align="right">
+                        <Text strong style={{ color: '#52c41a' }}>
+                          {Number(tariffSummary.total || 0).toFixed(2)} ₽
+                        </Text>
+                      </Table.Summary.Cell>
+                    </Table.Summary.Row>
+                  )}
+                />
+              </>
+            )}
           </div>
         },
 

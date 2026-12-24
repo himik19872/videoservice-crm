@@ -189,12 +189,23 @@ def _extract_row(ws, row_num: int, fmt: str) -> Optional[Dict[str, Any]]:
         personal_account = cell(2)
         name = cell(3)
         raw_address = cell(6)
-        balance_start_dt = cell(7).replace(',', '.')
-        balance_start_kt = cell(8).replace(',', '.')
+        balance_start_dt = cell(7).replace(',', '.')    # сальдо на начало: дебет
+        balance_start_kt = cell(8).replace(',', '.')    # сальдо на начало: кредит (в файле отрицательный)
         charged = cell(12).replace(',', '.') if cell(12) else cell(9).replace(',', '.')
-        paid = cell(13).replace(',', '.')           # колонка 13 = Оплата
-        balance_end = cell(15).replace(',', '.')    # колонка 15 = Сальдо на конец
-        bs = _safe_float(balance_start_dt) - _safe_float(balance_start_kt)
+        paid = cell(13).replace(',', '.')           # колонка M = Оплата
+        balance_end_dt = cell(15).replace(',', '.')  # колонка O = Сальдо на конец (дебет)
+        balance_end_kt = cell(16).replace(',', '.')  # колонка P = Сальдо на конец (кредит, отрицательный)
+        # В форме дебет — долг, кредит — переплата (записан со знаком минус).
+        # Сальдо храним «нетто»: > 0 — долг, < 0 — переплата.
+        sr_dt, sr_kt = _safe_float(balance_start_dt), _safe_float(balance_start_kt)
+        er_dt, er_kt = _safe_float(balance_end_dt), _safe_float(balance_end_kt)
+        credit_end = abs(er_kt) if er_kt < 0 else 0.0
+        credit_start = abs(sr_kt) if sr_kt < 0 else 0.0
+        bs = (sr_dt - credit_start) if credit_start else (sr_dt + sr_kt)
+        be = (er_dt - credit_end) if credit_end else (er_dt + er_kt)
+        charged_val = _safe_float(charged)
+        paid_val = _safe_float(paid)
+        paid_percent = round(paid_val / charged_val * 100, 2) if charged_val else 0.0
 
         return {
             'apartment': '',
@@ -213,20 +224,33 @@ def _extract_row(ws, row_num: int, fmt: str) -> Optional[Dict[str, Any]]:
             '_apartment': '',
             '_district': '',
             '_region': '',
-            'balance_start': bs,
-            'charged': _safe_float(charged),
-            'paid': _safe_float(paid),
-            'balance_end': _safe_float(balance_end),
+            'balance_start': round(bs, 2),
+            'charged': charged_val,
+            'paid': paid_val,
+            'paid_percent': paid_percent,
+            'balance_end': round(be, 2),
+            'credit': round(credit_end or credit_start, 2),
         }
 
     # erc (Коммунар / СПб)
     personal_account = cell(2)
     name = cell(3)
     raw_address = cell(6)
-    balance_start = cell(9).replace(',', '.')
+    balance_start = cell(9).replace(',', '.')         # сальдо на начало (может быть с минусом = переплата)
     charged = cell(11).replace(',', '.')  # фактически начислено
     paid = cell(12).replace(',', '.')
-    balance_end = '0'
+    paid_percent = cell(13).replace(',', '.')         # % оплаты
+    balance_end_dt = cell(14).replace(',', '.')       # сальдо на конец: дебет (долг)
+    balance_end_kt = cell(15).replace(',', '.')       # сальдо на конец: кредит (переплата)
+    end_debit = _safe_float(balance_end_dt)
+    end_credit = _safe_float(balance_end_kt)
+    # Сальдо на конец: > 0 — долг, < 0 — переплата
+    balance_end = end_debit - end_credit if (end_debit or end_credit) else 0.0
+    charged_val = _safe_float(charged)
+    paid_val = _safe_float(paid)
+    pct_val = _safe_float(paid_percent) if paid_percent else (
+        round(paid_val / charged_val * 100, 2) if charged_val else 0.0
+    )
 
     # Прямой парсер формата «Город г, Улица ул, д Дом, кв Квартира»
     # или «Санкт-Петербург, Улица ул, д..Дом лит. А, Квартира»
@@ -248,9 +272,11 @@ def _extract_row(ws, row_num: int, fmt: str) -> Optional[Dict[str, Any]]:
         '_district': parsed['district'],
         '_region': parsed['region'],
         'balance_start': _safe_float(balance_start),
-        'charged': _safe_float(charged),
-        'paid': _safe_float(paid),
-        'balance_end': _safe_float(balance_end),
+        'charged': charged_val,
+        'paid': paid_val,
+        'paid_percent': pct_val,
+        'balance_end': round(balance_end, 2),
+        'credit': round(end_credit, 2),
     }
 
 
@@ -983,8 +1009,10 @@ def import_xlsx_file(file_path: str, source_filename: str = '', period_date: dat
             paid = row_data.get('paid', 0)
             balance_start = row_data.get('balance_start', 0)
             balance_end = row_data.get('balance_end', 0)
+            paid_percent = row_data.get('paid_percent', 0) or 0
+            credit = row_data.get('credit', 0) or 0
 
-            if charged or paid or balance_start:
+            if charged or paid or balance_start or balance_end:
                 erc_account, _ = ErcAccount.objects.get_or_create(
                     account_number=personal_account,
                     defaults={'full_name': name, 'address': full_address}
@@ -992,7 +1020,9 @@ def import_xlsx_file(file_path: str, source_filename: str = '', period_date: dat
                 _, created = ErcBillingRecord.objects.update_or_create(
                     account=erc_account,
                     period=period_date,
-                    defaults={'balance_start': balance_start, 'charged': charged, 'paid': paid, 'balance_end': balance_end}
+                    defaults={'balance_start': balance_start, 'charged': charged, 'paid': paid,
+                              'paid_percent': paid_percent, 'balance_end': balance_end,
+                              'credit': credit}
                 )
                 if created:
                     stats['erc_created'] += 1
@@ -1075,8 +1105,10 @@ def import_erc_update_only(file_path: str, period_date: date = None):
             paid = row_data.get('paid', 0)
             balance_start = row_data.get('balance_start', 0)
             balance_end = row_data.get('balance_end', 0)
+            paid_percent = row_data.get('paid_percent', 0) or 0
+            credit = row_data.get('credit', 0) or 0
 
-            if charged or paid or balance_start:
+            if charged or paid or balance_start or balance_end:
                 erc_account, _ = ErcAccount.objects.get_or_create(
                     account_number=personal_account,
                     defaults={'full_name': name}
@@ -1088,7 +1120,9 @@ def import_erc_update_only(file_path: str, period_date: date = None):
                         'balance_start': balance_start,
                         'charged': charged,
                         'paid': paid,
+                        'paid_percent': paid_percent,
                         'balance_end': balance_end,
+                        'credit': credit,
                     }
                 )
                 if created:

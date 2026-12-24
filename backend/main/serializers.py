@@ -18,6 +18,7 @@ from .models import AsteriskVoicemail, AsteriskCallRecording
 from .models import BuildingEntrance, ManagementCompany, Tariff, PaymentRecord, BewardDevice, BuildingSystem
 from .models import MCContact, MCPayment, MCComment, MCContract
 from .models import MasterFuelRecord
+from .models import EntranceSystem
 from .models import ReturnRequest, ReturnOrder, ReturnOrderItem
 
 
@@ -270,6 +271,14 @@ class ClientSerializer(serializers.ModelSerializer):
     entrance_number = serializers.SerializerMethodField()
     building = serializers.PrimaryKeyRelatedField(queryset=Building.objects.all(), required=False, allow_null=True)
     entrance = serializers.PrimaryKeyRelatedField(queryset=BuildingEntrance.objects.all(), required=False, allow_null=True)
+    # ── Долг по ЕРЦ и тарифы по дому/подъезду ──
+    erc_debt = serializers.SerializerMethodField()
+    erc_advance = serializers.SerializerMethodField()
+    erc_debt_period = serializers.SerializerMethodField()
+    erc_debt_blocked = serializers.SerializerMethodField()
+    erc_debt_paid_by_name = serializers.SerializerMethodField()
+    tariff_list = serializers.SerializerMethodField()
+    tariff_monthly = serializers.SerializerMethodField()
 
     class Meta:
         model = Client
@@ -284,9 +293,71 @@ class ClientSerializer(serializers.ModelSerializer):
             'contract_type', 'erc_enabled', 'tariff', 'tariff_name', 'tariff_amount',
             'monthly_payment', 'source', 'notes', 'comment',
             'bank_name', 'bik', 'corr_account', 'settlement_account',
+            'erc_debt', 'erc_advance', 'erc_debt_period', 'erc_debt_blocked',
+            'erc_debt_paid_at', 'erc_debt_paid_by', 'erc_debt_paid_by_name',
+            'erc_debt_paid_amount', 'erc_debt_paid_comment',
+            'tariff_list', 'tariff_monthly',
             'created_at',
         ]
-        read_only_fields = ['id', 'created_at', 'entrance_number', 'tariff_name', 'tariff_amount', 'management_company_name']
+        read_only_fields = [
+            'id', 'created_at', 'entrance_number', 'tariff_name', 'tariff_amount',
+            'management_company_name', 'erc_debt', 'erc_advance', 'erc_debt_period',
+            'erc_debt_blocked', 'erc_debt_paid_at', 'erc_debt_paid_by',
+            'erc_debt_paid_by_name', 'erc_debt_paid_amount', 'erc_debt_paid_comment',
+            'tariff_list', 'tariff_monthly',
+        ]
+
+    def _debt(self, obj):
+        cache = self.context.get('_debt_cache')
+        if cache is None:
+            cache = {}
+            self.context['_debt_cache'] = cache
+        if obj.id not in cache:
+            from .finance_service import debt_info
+            cache[obj.id] = debt_info(obj)
+        return cache[obj.id]
+
+    def get_erc_debt(self, obj):
+        return self._debt(obj)['debt']
+
+    def get_erc_advance(self, obj):
+        return self._debt(obj)['advance']
+
+    def get_erc_debt_period(self, obj):
+        return self._debt(obj)['period']
+
+    def get_erc_debt_blocked(self, obj):
+        return self._debt(obj)['blocked']
+
+    def get_erc_debt_paid_by_name(self, obj):
+        return self._debt(obj)['marked_by']
+
+    def _client_tariffs(self, obj):
+        cache = self.context.get('_tariff_cache')
+        if cache is None:
+            cache = {}
+            self.context['_tariff_cache'] = cache
+        key = (obj.building_id, obj.entrance_id)
+        if key not in cache:
+            tariffs = []
+            if obj.building_id:
+                try:
+                    from .finance_service import apartment_tariffs
+                    tariffs = apartment_tariffs(obj.building, obj.entrance if obj.entrance_id else None)
+                except Exception:
+                    tariffs = []
+            cache[key] = tariffs
+        return cache[key]
+
+    def get_tariff_list(self, obj):
+        return [
+            {'name': t['name'], 'display': t['display'], 'amount': t['amount'],
+             'system_type': t['system_type'], 'source': t['source']}
+            for t in self._client_tariffs(obj)
+        ]
+
+    def get_tariff_monthly(self, obj):
+        return round(sum(t['amount'] for t in self._client_tariffs(obj)), 2)
 
     def get_tariff_name(self, obj):
         return obj.tariff.name if obj.tariff else None
@@ -303,6 +374,25 @@ class ClientSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         # full_name приходит как source='name', DRF сам распакует
         return super().update(instance, validated_data)
+
+
+class EntranceSystemSerializer(serializers.ModelSerializer):
+    system_type_display = serializers.CharField(source='get_system_type_display', read_only=True)
+    tariff_name = serializers.SerializerMethodField()
+    tariff_amount = serializers.SerializerMethodField()
+
+    class Meta:
+        model = EntranceSystem
+        fields = ['id', 'entrance', 'system_type', 'system_type_display',
+                  'tariff', 'tariff_name', 'tariff_amount', 'monthly_amount',
+                  'notes', 'is_active', 'created_at']
+        read_only_fields = ['created_at']
+
+    def get_tariff_name(self, obj):
+        return obj.tariff.name if obj.tariff else ''
+
+    def get_tariff_amount(self, obj):
+        return str(obj.tariff.amount) if obj.tariff else '0'
 
 
 class BuildingEntranceSerializer(serializers.ModelSerializer):

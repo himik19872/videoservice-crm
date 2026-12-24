@@ -62,6 +62,19 @@ export interface Client {
   director_name?: string;
   created_at: string;
   notes?: string;
+  // ── Долг по ЕРЦ (последний период) ──
+  erc_debt?: number;
+  erc_advance?: number;
+  erc_debt_period?: string | null;
+  erc_debt_blocked?: boolean;
+  erc_debt_paid_at?: string | null;
+  erc_debt_paid_by?: number | null;
+  erc_debt_paid_by_name?: string;
+  erc_debt_paid_amount?: string | number | null;
+  erc_debt_paid_comment?: string;
+  // ── Тарифы дома/подъезда, действующие для квартиры ──
+  tariff_list?: { name: string; display: string; amount: number; system_type: string; source: string }[];
+  tariff_monthly?: number;
 }
 
 export interface ManagementCompany {

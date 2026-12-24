@@ -44,6 +44,7 @@ const ClientsPage: React.FC = () => {
   const [filterMcId, setFilterMcId] = useState<string>('');
   const [filterPersonalAccount, setFilterPersonalAccount] = useState<string>('');
   const [filterNoBuilding, setFilterNoBuilding] = useState<boolean>(false);
+  const [filterDebtOnly, setFilterDebtOnly] = useState<boolean>(false);
   const [filterCity, setFilterCity] = useState<string>('');
   const [settlements, setSettlements] = useState<{ value: string; label: string; count: number }[]>([]);
 
@@ -56,7 +57,7 @@ const ClientsPage: React.FC = () => {
     }
   }, [isAuthenticated]);
 
-  const buildParams = (pg: number, size: number) => {
+  const buildParams = (pg: number, size: number, extra?: Record<string, any>) => {
     const params: any = { page: pg, page_size: size };
     if (selectedBuildingId) {
       params.building_id = selectedBuildingId;
@@ -73,6 +74,12 @@ const ClientsPage: React.FC = () => {
     if (filterMcId) params.management_company_id = filterMcId;
     if (filterPersonalAccount) params.personal_account = filterPersonalAccount;
     if (filterNoBuilding) params.no_building = 'true';
+    if (filterDebtOnly) params.debt_only = 'true';
+    if (extra) {
+      Object.keys(extra).forEach((k) => {
+        if (extra[k] === undefined) delete params[k]; else params[k] = extra[k];
+      });
+    }
     return params;
   };
 
@@ -321,6 +328,7 @@ const ClientsPage: React.FC = () => {
     setFilterMcId('');
     setFilterPersonalAccount('');
     setFilterNoBuilding(false);
+    setFilterDebtOnly(false);
     setFilterCity('');
     setPage(1);
     setOrdering('');
@@ -336,6 +344,20 @@ const ClientsPage: React.FC = () => {
   const applyFilters = () => {
     setPage(1);
     fetchClients(1, pageSize);
+  };
+
+  // Мгновенное применение фильтра «с долгом ЕРЦ»
+  const toggleDebtOnly = () => {
+    const next = !filterDebtOnly;
+    setFilterDebtOnly(next);
+    setPage(1);
+    setLoading(true);
+    const params = buildParams(1, pageSize, { debt_only: next ? 'true' : undefined });
+    if (!next) delete params.debt_only;
+    api.get('/clients/', { params })
+      .then(r => { setClients(r.data.results || r.data); setTotal(r.data.count || 0); })
+      .catch(() => message.error('Ошибка загрузки'))
+      .finally(() => setLoading(false));
   };
 
   const handleCreateClient = async (values: ClientFormValues) => {
@@ -386,6 +408,19 @@ const ClientsPage: React.FC = () => {
       width: 180,
       sorter: true,
       render: (text: string) => <div style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>{text || '-'}</div>,
+    },
+    {
+      title: 'Долг ЕРЦ',
+      key: 'erc_debt',
+      width: 130,
+      render: (_: any, record: Client) => {
+        const debt = Number(record.erc_debt || 0);
+        if (debt <= 0) return <span style={{ color: '#bfbfbf' }}>—</span>;
+        if (record.erc_debt_paid_at && !record.erc_debt_blocked) {
+          return <Tag color="orange">{debt.toFixed(2)} ₽ (оплач.)</Tag>;
+        }
+        return <Tag color="red">{debt.toFixed(2)} ₽</Tag>;
+      },
     },
     {
       title: 'Источник',
@@ -567,6 +602,13 @@ const ClientsPage: React.FC = () => {
               onClick={() => { setFilterNoBuilding(!filterNoBuilding); }}
             >
               🏚️ Без дома
+            </Button>
+            <Button
+              type={filterDebtOnly ? 'primary' : 'default'}
+              danger={filterDebtOnly}
+              onClick={toggleDebtOnly}
+            >
+              💸 С долгом ЕРЦ
             </Button>
             <Button onClick={handleResetFilters}>🔄 Сбросить</Button>
           </Space>

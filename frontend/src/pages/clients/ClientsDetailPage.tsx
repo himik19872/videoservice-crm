@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Typography, Card, Descriptions, Tag, Space, Button, Divider, Tabs, Table, message, Spin, Empty, Modal, Form, Input, Select, Switch, InputNumber } from 'antd';
-import { ArrowLeftOutlined, EditOutlined, PlusOutlined, DollarOutlined, HomeOutlined, ApartmentOutlined, CalculatorOutlined } from '@ant-design/icons';
+import { Typography, Card, Descriptions, Tag, Space, Button, Divider, Tabs, Table, message, Spin, Empty, Modal, Form, Input, Select, Switch, InputNumber, Alert, Tooltip } from 'antd';
+import { ArrowLeftOutlined, EditOutlined, PlusOutlined, DollarOutlined, HomeOutlined, ApartmentOutlined, CalculatorOutlined, CheckCircleOutlined, WarningOutlined } from '@ant-design/icons';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import api from '../../services/api';
 import { can } from '../../utils/access';
@@ -32,6 +32,15 @@ const ClientsDetailPage: React.FC = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
   const canEditComment = can(user, 'clients_edit');
+  // Отмечать «долг оплачен» могут диспетчер, кассир, бухгалтер, руководство
+  const debtRoles = ['admin', 'dispatcher', 'cashier', 'accountant', 'general_director',
+    'executive_director', 'tech_director', 'supervisor', 'secretary'];
+  const canMarkDebt = debtRoles.includes((user as any)?.role || '')
+    || can(user, 'payments_view') || can(user, 'clients_edit');
+  const [debtModal, setDebtModal] = useState(false);
+  const [debtComment, setDebtComment] = useState('');
+  const [debtAmount, setDebtAmount] = useState<number | null>(null);
+  const [savingDebt, setSavingDebt] = useState(false);
   const [commentModal, setCommentModal] = useState(false);
   const [commentText, setCommentText] = useState('');
   const [savingComment, setSavingComment] = useState(false);
@@ -199,6 +208,46 @@ const ClientsDetailPage: React.FC = () => {
   // Открывает раздел «Сметы и КП» с уже выбранным клиентом
   const handleCreateEstimate = () => navigate(`/estimates?new=1&client=${id}`);
 
+  // ── Отметка «долг оплачен» ──────────────────────────────────────
+  const openDebtModal = () => {
+    setDebtComment('');
+    setDebtAmount(client?.erc_debt ? Number(client.erc_debt) : null);
+    setDebtModal(true);
+  };
+
+  const handleMarkDebtPaid = async () => {
+    if (!client) return;
+    if (!debtComment.trim()) {
+      message.warning('Укажите комментарий: когда и сколько оплачено');
+      return;
+    }
+    setSavingDebt(true);
+    try {
+      await api.post(`/clients/${client.id}/mark_debt_paid/`, {
+        comment: debtComment.trim(),
+        amount: debtAmount,
+      });
+      setDebtModal(false);
+      message.success('Долг отмечен как оплаченный');
+      fetchClient();
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || 'Не удалось сохранить отметку');
+    } finally {
+      setSavingDebt(false);
+    }
+  };
+
+  const handleResetDebtPaid = async () => {
+    if (!client) return;
+    try {
+      await api.post(`/clients/${client.id}/reset_debt_paid/`, {});
+      message.success('Отметка снята');
+      fetchClient();
+    } catch (e: any) {
+      message.error(e?.response?.data?.error || 'Не удалось снять отметку');
+    }
+  };
+
   if (loading) return <div style={{ textAlign: 'center', padding: 40 }}><Spin size="large" /></div>;
   if (!client) return null;
 
@@ -238,11 +287,81 @@ const ClientsDetailPage: React.FC = () => {
           <Title level={3} style={{ margin: 0 }}>{client.full_name}</Title>
         </Space>
         <Space>
-          <Button type="primary" icon={<PlusOutlined />} onClick={handleCreateOrder}>Создать заявку</Button>
+          {client.erc_debt_blocked ? (
+            <Tooltip title={`Заявки не принимаются: долг по ЕРЦ ${Number(client.erc_debt || 0).toFixed(2)} ₽. После оплаты диспетчер отмечает «Долг оплачен».`}>
+              <Button type="primary" danger icon={<PlusOutlined />} disabled>Создать заявку</Button>
+            </Tooltip>
+          ) : (
+            <Button type="primary" icon={<PlusOutlined />} onClick={handleCreateOrder}>Создать заявку</Button>
+          )}
           <Button icon={<CalculatorOutlined />} onClick={handleCreateEstimate} title="Создать смету / КП для этого клиента">Создать КП</Button>
           <Button icon={<EditOutlined />} onClick={openEditModal}>Редактировать</Button>
         </Space>
       </Space>
+
+      {/* ДОЛГ ПО ЕРЦ — крупно, чтобы сразу было видно диспетчеру */}
+      {client.erc_debt_blocked && (
+        <Card
+          style={{ marginBottom: 16, borderColor: '#ff4d4f', background: '#fff1f0' }}
+          styles={{ body: { padding: '16px 20px' } }}
+        >
+          <Space align="center" size="large" wrap style={{ width: '100%', justifyContent: 'space-between' }}>
+            <Space align="center" size="middle" wrap>
+              <WarningOutlined style={{ fontSize: 36, color: '#cf1322' }} />
+              <div>
+                <div style={{ fontSize: 13, color: '#8c8c8c', textTransform: 'uppercase', letterSpacing: 1 }}>
+                  Долг по ЕРЦ{client.erc_debt_period ? ` на ${(() => {
+                    const p = String(client.erc_debt_period).split('-');
+                    return `${String(Number(p[1])).padStart(2, '0')}.${p[0]}`;
+                  })()}` : ''}
+                </div>
+                <div style={{ fontSize: 42, fontWeight: 800, color: '#cf1322', lineHeight: 1.1 }}>
+                  {Number(client.erc_debt || 0).toFixed(2)} ₽
+                </div>
+                <div style={{ fontSize: 13, color: '#cf1322' }}>
+                  Заявки не принимаются до оплаты долга. Если клиент оплатил — отметьте это кнопкой справа.
+                </div>
+              </div>
+            </Space>
+            {canMarkDebt && (
+              <Button type="primary" danger size="large" icon={<CheckCircleOutlined />} onClick={openDebtModal}>
+                Долг оплачен
+              </Button>
+            )}
+          </Space>
+        </Card>
+      )}
+
+      {/* Долг отмечен оплаченным — показываем кто/когда/комментарий */}
+      {!client.erc_debt_blocked && client.erc_debt_paid_at && Number(client.erc_debt || 0) > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message={`Долг ${Number(client.erc_debt || 0).toFixed(2)} ₽ отмечен как оплаченный`}
+          description={
+            <div style={{ fontSize: 13 }}>
+              <div>Когда: {new Date(client.erc_debt_paid_at).toLocaleString('ru-RU')}</div>
+              {client.erc_debt_paid_by_name && <div>Кто отметил: {client.erc_debt_paid_by_name}</div>}
+              {client.erc_debt_paid_amount != null && <div>Сумма оплаты: {Number(client.erc_debt_paid_amount).toFixed(2)} ₽</div>}
+              {client.erc_debt_paid_comment && <div>Комментарий: {client.erc_debt_paid_comment}</div>}
+              {canMarkDebt && (
+                <Button size="small" style={{ marginTop: 8 }} onClick={handleResetDebtPaid}>Снять отметку</Button>
+              )}
+            </div>
+          }
+        />
+      )}
+
+      {/* Переплата (аванс) */}
+      {Number(client.erc_advance || 0) > 0 && (
+        <Alert
+          type="success"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message={`Переплата (аванс) по ЕРЦ: ${Number(client.erc_advance || 0).toFixed(2)} ₽`}
+        />
+      )}
 
       {/* Основная карточка */}
       <Card>
@@ -288,6 +407,32 @@ const ClientsDetailPage: React.FC = () => {
         </Descriptions>
         {client.notes && <><Divider /><Text type="secondary">{client.notes}</Text></>}
       </Card>
+
+      {/* Тарифы дома/подъезда, действующие для квартиры */}
+      {(client.tariff_list && client.tariff_list.length > 0) && (
+        <Card title="🧾 Тарифы дома / подъезда" size="small" style={{ marginTop: 16 }}>
+          <Space direction="vertical" style={{ width: '100%' }} size={4}>
+            {client.tariff_list.map((t, i) => (
+              <Space key={i} style={{ width: '100%', justifyContent: 'space-between' }}>
+                <Space>
+                  <span>{t.display || t.name}</span>
+                  <Tag color={t.source === 'entrance' ? 'blue' : 'default'}>
+                    {t.source === 'entrance' ? 'подъезд' : 'дом'}
+                  </Tag>
+                </Space>
+                <Text strong>{Number(t.amount || 0).toFixed(2)} ₽/мес</Text>
+              </Space>
+            ))}
+            <Divider style={{ margin: '8px 0' }} />
+            <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+              <Text strong>Итого с квартиры</Text>
+              <Text strong style={{ fontSize: 16, color: '#1677ff' }}>
+                {Number(client.tariff_monthly || 0).toFixed(2)} ₽/мес
+              </Text>
+            </Space>
+          </Space>
+        </Card>
+      )}
 
       {client.building_notes && (
         <Card title="🏠 Комментарий к дому" size="small" style={{ marginTop: 16 }}>
@@ -426,6 +571,52 @@ const ClientsDetailPage: React.FC = () => {
           <Form.Item name="notes" label="Примечания"><Input.TextArea rows={3} /></Form.Item>
           <Button type="primary" htmlType="submit">Сохранить</Button>
         </Form>
+      </Modal>
+
+      {/* Модалка «Долг оплачен» */}
+      <Modal
+        title={<Space><CheckCircleOutlined style={{ color: '#52c41a' }} />Долг оплачен</Space>}
+        open={debtModal}
+        onOk={handleMarkDebtPaid}
+        confirmLoading={savingDebt}
+        onCancel={() => setDebtModal(false)}
+        okText="Отметить оплату"
+        cancelText="Отмена"
+        width={560}
+      >
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message={`Долг по ЕРЦ: ${Number(client.erc_debt || 0).toFixed(2)} ₽${client.erc_debt_period ? ` (период ${(() => {
+            const p = String(client.erc_debt_period).split('-');
+            return `${String(Number(p[1])).padStart(2, '0')}.${p[0]}`;
+          })()})` : ''}`}
+          description="После отметки заявки клиенту снова можно создавать. При следующем импорте ЕРЦ с новым долгом отметка перестанет действовать."
+        />
+        <div style={{ marginBottom: 8 }}>
+          <Text strong>Сумма оплаты, ₽</Text>
+          <InputNumber
+            style={{ width: '100%', marginTop: 4 }}
+            min={0}
+            step={100}
+            value={debtAmount}
+            onChange={(v) => setDebtAmount(v as number | null)}
+            placeholder="Сумма, которую оплатил жилец"
+          />
+        </div>
+        <div>
+          <Text strong>Комментарий (обязательно)</Text>
+          <Input.TextArea
+            rows={3}
+            style={{ marginTop: 4 }}
+            value={debtComment}
+            onChange={e => setDebtComment(e.target.value)}
+            placeholder="Например: оплачено 15.12.2026, квитанция №123, наличными кассиру Ивановой"
+            maxLength={1000}
+            showCount
+          />
+        </div>
       </Modal>
 
       {/* Модалка редактирования комментария */}

@@ -14,6 +14,7 @@ from django.utils import timezone
 from django.shortcuts import get_object_or_404
 from django.http import HttpResponse
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 import threading
 import re
 from .models import Region, Master, Client, Equipment, Order, OrderHistory, Report, Building, TraccarSettings, TraccarDevice, SystemSettings, UserProfile, WorkShift, OrderMedia, PushToken, ClientCommentHistory
@@ -1784,8 +1785,19 @@ class ClientViewSet(viewsets.ModelViewSet):
                      'building__city', 'building__street_name']
 
     def get_queryset(self):
+        from django.db.models import OuterRef, Subquery
+        from .models import ErcBillingRecord
+
+        latest = ErcBillingRecord.objects.filter(
+            account__account_number=OuterRef('personal_account_number')
+        ).order_by('-period')
         queryset = Client.objects.select_related(
             'region', 'building', 'entrance', 'management_company', 'tariff',
+            'erc_debt_paid_by',
+        ).annotate(
+            erc_balance_end=Subquery(latest.values('balance_end')[:1]),
+            erc_period=Subquery(latest.values('period')[:1]),
+            erc_record_id=Subquery(latest.values('id')[:1]),
         )
         user = self.request.user
 
@@ -1834,7 +1846,11 @@ class ClientViewSet(viewsets.ModelViewSet):
         from .permissions import region_scope
         region = region_scope(user)
         if region:
-            return queryset.filter(region=region)
+            queryset = queryset.filter(region=region)
+
+        # Фильтр «только должники по ЕРЦ» (?debt_only=true)
+        if self.request.query_params.get('debt_only', '').strip() == 'true':
+            queryset = queryset.filter(erc_balance_end__gt=0)
 
         return queryset
 
@@ -2283,6 +2299,70 @@ class ClientViewSet(viewsets.ModelViewSet):
         from .serializers import ErcBillingRecordSerializer
         return Response(ErcBillingRecordSerializer(records, many=True).data)
 
+    @staticmethod
+    def _can_mark_debt(user):
+        """Отметить «долг оплачен» может диспетчер, кассир, бухгалтер, руководство."""
+        if not getattr(user, 'is_authenticated', False):
+            return False
+        if getattr(user, 'is_superuser', False):
+            return True
+        role = getattr(getattr(user, 'profile', None), 'role', '')
+        if role in ('admin', 'dispatcher', 'cashier', 'accountant',
+                    'general_director', 'executive_director', 'tech_director',
+                    'supervisor', 'secretary'):
+            return True
+        from .permissions import user_has
+        return user_has(user, 'payments_view') or user_has(user, 'clients_edit')
+
+    @action(detail=True, methods=['post'], url_path='mark_debt_paid')
+    def mark_debt_paid(self, request, pk=None):
+        """Отметить, что долг по ЕРЦ оплачен (с комментарием и суммой)."""
+        client = self.get_object()
+        if not self._can_mark_debt(request.user):
+            return Response({'error': 'Отмечать оплату долга могут диспетчер, кассир или бухгалтер'},
+                            status=403)
+
+        from .finance_service import debt_info
+        info = debt_info(client)
+        comment = (request.data.get('comment') or '').strip()
+        if not comment:
+            return Response({'error': 'Укажите комментарий: когда и сколько оплачено'}, status=400)
+
+        amount = request.data.get('amount')
+        if amount in (None, ''):
+            amount = info.get('debt') or None
+        try:
+            amount_val = Decimal(str(amount).replace(',', '.')) if amount not in (None, '') else None
+        except Exception:
+            amount_val = None
+
+        client.erc_debt_paid_at = timezone.now()
+        client.erc_debt_paid_by = request.user
+        client.erc_debt_paid_comment = comment
+        client.erc_debt_paid_amount = amount_val
+        client.save(update_fields=[
+            'erc_debt_paid_at', 'erc_debt_paid_by', 'erc_debt_paid_comment',
+            'erc_debt_paid_amount',
+        ])
+        return Response({'ok': True, 'debt': debt_info(client)})
+
+    @action(detail=True, methods=['post'], url_path='reset_debt_paid')
+    def reset_debt_paid(self, request, pk=None):
+        """Снять отметку «долг оплачен»."""
+        client = self.get_object()
+        if not self._can_mark_debt(request.user):
+            return Response({'error': 'Недостаточно прав'}, status=403)
+        client.erc_debt_paid_at = None
+        client.erc_debt_paid_by = None
+        client.erc_debt_paid_comment = ''
+        client.erc_debt_paid_amount = None
+        client.save(update_fields=[
+            'erc_debt_paid_at', 'erc_debt_paid_by', 'erc_debt_paid_comment',
+            'erc_debt_paid_amount',
+        ])
+        from .finance_service import debt_info
+        return Response({'ok': True, 'debt': debt_info(client)})
+
 
     @action(detail=False, methods=['get'])
     def address_suggest(self, request):
@@ -2627,6 +2707,26 @@ class OrderViewSet(viewsets.ModelViewSet):
         return Response(OrderSerializer(order).data)
 
     def create(self, request, *args, **kwargs):
+        # Должникам по ЕРЦ заявки не создаём, пока диспетчер/кассир
+        # не отметит в карточке клиента, что долг оплачен
+        client_id = request.data.get('client_id')
+        if client_id:
+            from .models import Client as _Client
+            from .finance_service import is_debt_blocked
+            client_obj = _Client.objects.filter(id=client_id).first()
+            blocked, debt = is_debt_blocked(client_obj)
+            if blocked:
+                return Response({
+                    'error': (
+                        f"У клиента долг по ЕРЦ {debt['debt']:.2f} ₽ "
+                        f"(период {debt['period']}). Заявки не принимаются до оплаты долга. "
+                        'После оплаты отметьте это в карточке клиента.'
+                    ),
+                    'debt_blocked': True,
+                    'debt': debt['debt'],
+                    'debt_period': debt['period'],
+                }, status=status.HTTP_400_BAD_REQUEST)
+
         serializer = OrderCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         order = serializer.save(created_by=request.user)
@@ -4672,6 +4772,13 @@ class BuildingViewSet(viewsets.ModelViewSet):
         bs.is_active = False
         bs.save()
         return Response({'ok': True})
+
+    @action(detail=True, methods=['get'], url_path='tariff_summary')
+    def tariff_summary(self, request, pk=None):
+        """Суммы по тарифам дома: с квартиры, по подъездам и итого в месяц."""
+        building = self.get_object()
+        from .finance_service import building_summary
+        return Response(building_summary(building))
 
     @action(detail=True, methods=['post'])
     def auto_entrances(self, request, pk=None):
@@ -9652,6 +9759,68 @@ class BuildingEntranceViewSet(viewsets.ModelViewSet):
                   for c in clients[:100]]
         return Response(result)
 
+    @action(detail=True, methods=['get', 'post'])
+    def systems(self, request, pk=None):
+        """Системы (тарифы) подъезда: домофон, видеонаблюдение и т.д."""
+        from .models import EntranceSystem, Tariff
+        from .serializers import EntranceSystemSerializer
+        from .finance_service import entrance_apartments_count
+
+        entrance = self.get_object()
+        if request.method == 'GET':
+            qs = entrance.systems.filter(is_active=True).select_related('tariff')
+            return Response(EntranceSystemSerializer(qs, many=True).data)
+
+        data = request.data.copy()
+        data['entrance'] = entrance.id
+        system_type = data.get('system_type')
+        tariff_id = data.get('tariff') or None
+        system_id = data.get('id')
+
+        apartments = entrance_apartments_count(entrance)
+        monthly = data.get('monthly_amount')
+        if tariff_id and (not monthly or float(monthly) == 0):
+            tariff = get_object_or_404(Tariff, id=tariff_id)
+            monthly = float(tariff.amount) * apartments
+        elif not monthly:
+            monthly = 0
+
+        if system_id:
+            es = get_object_or_404(EntranceSystem, id=system_id, entrance=entrance)
+            if tariff_id:
+                es.tariff_id = tariff_id
+            es.monthly_amount = monthly
+            if data.get('notes') is not None:
+                es.notes = data['notes']
+            es.save()
+            return Response(EntranceSystemSerializer(es).data)
+
+        if system_type:
+            es, _ = EntranceSystem.objects.update_or_create(
+                entrance=entrance, system_type=system_type,
+                defaults={'tariff_id': tariff_id, 'monthly_amount': monthly,
+                          'notes': data.get('notes', ''), 'is_active': True}
+            )
+            return Response(EntranceSystemSerializer(es).data)
+        return Response({'error': 'Укажите system_type или id'}, status=400)
+
+    @action(detail=True, methods=['delete'], url_path='systems/(?P<system_id>[^/.]+)')
+    def delete_system(self, request, pk=None, system_id=None):
+        """Отключить систему подъезда."""
+        from .models import EntranceSystem
+        entrance = self.get_object()
+        es = get_object_or_404(EntranceSystem, id=system_id, entrance=entrance)
+        es.is_active = False
+        es.save()
+        return Response({'ok': True})
+
+    @action(detail=True, methods=['get'], url_path='tariff_summary')
+    def tariff_summary(self, request, pk=None):
+        """Суммы по тарифам подъезда: с квартиры и со всех квартир подъезда."""
+        entrance = self.get_object()
+        from .finance_service import entrance_summary
+        return Response(entrance_summary(entrance))
+
 
 MONTH_NAMES_RU = ['', 'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
                   'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь']
@@ -10111,6 +10280,13 @@ class ManagementCompanyViewSet(viewsets.ModelViewSet):
             Client.objects.filter(management_company=company).update(erc_enabled=True)
         company.save()
         return Response(ManagementCompanySerializer(company).data)
+
+    @action(detail=True, methods=['get'], url_path='tariff_summary')
+    def tariff_summary(self, request, pk=None):
+        """Сколько денег в месяц приходит по тарифам с домов этой УК/ТСЖ."""
+        company = self.get_object()
+        from .finance_service import company_summary
+        return Response(company_summary(company))
 
     @action(detail=True, methods=['post'], url_path='merge')
     def merge(self, request, pk=None):

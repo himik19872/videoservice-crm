@@ -419,6 +419,16 @@ const OrdersCreatePage: React.FC = () => {
         </>
         )}
 
+        {clientBuilding?.erc_debt_blocked && (
+          <Alert
+            type="error"
+            showIcon
+            style={{ marginBottom: 16 }}
+            message={`Долг по ЕРЦ: ${Number(clientBuilding.erc_debt || 0).toFixed(2)} ₽`}
+            description="Заявки не принимаются до оплаты долга. Если жилец оплатил — отметьте «Долг оплачен» в карточке клиента (диспетчер / кассир)."
+          />
+        )}
+
         {clientBuilding?.building_notes && (
           <Alert
             type="info"

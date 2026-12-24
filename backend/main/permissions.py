@@ -245,6 +245,8 @@ CLIENT_ACTION_RULES = [
     (re.compile(r'^/api/clients/settlements/?$'), 'clients_view'),
     (re.compile(r'^/api/clients/\d+/comment/?$'), 'clients_edit'),
     (re.compile(r'^/api/clients/\d+/comment_history/?$'), 'clients_view'),
+    # Отметка «долг ЕРЦ оплачен» — диспетчер/кассир/бухгалтер (проверяется во вьюхе)
+    (re.compile(r'^/api/clients/\d+/(mark_debt_paid|reset_debt_paid)/?$'), None),
 ]
 
 # Под-действия домов: просмотр дублей — зрителям, объединение — управляющим

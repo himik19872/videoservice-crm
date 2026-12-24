@@ -37,6 +37,7 @@ const BuildingDetailPage: React.FC = () => {
   const [regions, setRegions] = useState<any[]>([]);
   const [companies, setCompanies] = useState<any[]>([]);
   const [tariffs, setTariffs] = useState<any[]>([]);
+  const [tariffSummary, setTariffSummary] = useState<any>(null);
   const [apartmentsList, setApartmentsList] = useState<any[]>([]);
 
   // Модалка системы
@@ -97,6 +98,10 @@ const BuildingDetailPage: React.FC = () => {
       setRegions(rRes.data.results || rRes.data);
       setCompanies(cRes.data.results || cRes.data || []);
       setTariffs(tRes.data.results || tRes.data || []);
+      // Сводка по тарифам (суммы с квартиры / со всех квартир / по подъездам)
+      api.get(`/buildings/${id}/tariff_summary/`)
+        .then(r => setTariffSummary(r.data))
+        .catch(() => setTariffSummary(null));
       // Загружаем квартиры (из реальных клиентов, не Apartment-модель)
       try {
         const aptRes = await api.get(`/buildings/${id}/resident_flats/`);
@@ -513,10 +518,58 @@ const BuildingDetailPage: React.FC = () => {
         title="⚙️ Системы и тарифы"
         extra={<Button size="small" icon={<PlusOutlined />} onClick={openSysAdd}>Добавить</Button>}
       >
+        {tariffSummary && (
+          <Space size="large" wrap style={{ marginBottom: 12 }}>
+            <div>
+              <Text type="secondary">Тариф с квартиры</Text>
+              <div style={{ fontSize: 20, fontWeight: 700, color: '#1677ff' }}>
+                {Number(tariffSummary.per_apartment || 0).toFixed(2)} ₽/мес
+              </div>
+            </div>
+            <div>
+              <Text type="secondary">Квартир в доме</Text>
+              <div style={{ fontSize: 20, fontWeight: 700 }}>{tariffSummary.apartments_count}</div>
+            </div>
+            <div>
+              <Text type="secondary">Итого по дому</Text>
+              <div style={{ fontSize: 20, fontWeight: 700, color: '#52c41a' }}>
+                {Number(tariffSummary.total || 0).toFixed(2)} ₽/мес
+              </div>
+            </div>
+          </Space>
+        )}
         {systems.length === 0 ? (
           <Text type="secondary">Нет добавленных систем. Нажмите «Добавить» чтобы указать домофон, видеонаблюдение и т.д.</Text>
         ) : (
           <Table dataSource={systems} columns={sysCols} rowKey="id" size="small" pagination={false} />
+        )}
+        {tariffSummary && tariffSummary.entrances && tariffSummary.entrances.length > 0 && (
+          <>
+            <Divider style={{ margin: '12px 0' }} />
+            <Text strong>Суммы по подъездам</Text>
+            <Table
+              style={{ marginTop: 8 }}
+              dataSource={tariffSummary.entrances}
+              rowKey="entrance_id"
+              size="small"
+              pagination={false}
+              columns={[
+                { title: 'Подъезд', dataIndex: 'number', key: 'n', width: 90,
+                  render: (v: any, r: any) => <Link to={`/entrances/${r.entrance_id}`}>№{v}</Link> },
+                { title: 'Кв.', dataIndex: 'apartments_count', key: 'kv', width: 70 },
+                { title: 'С квартиры', dataIndex: 'per_apartment', key: 'pa', width: 120,
+                  render: (v: any) => `${Number(v || 0).toFixed(2)} ₽` },
+                { title: 'Источник', dataIndex: 'source', key: 'src', width: 130,
+                  render: (v: string) => <Tag color={v === 'entrance' ? 'blue' : 'default'}>{v === 'entrance' ? 'подъезд' : 'дом'}</Tag> },
+                { title: 'Итого/мес', dataIndex: 'total', key: 'tot', align: 'right' as const,
+                  render: (v: any) => <Text strong style={{ color: '#52c41a' }}>{Number(v || 0).toFixed(2)} ₽</Text> },
+                { title: 'Тарифы', key: 'tr',
+                  render: (_: any, r: any) => (r.tariffs || []).map((t: any) => (
+                    <Tag key={t.system_type}>{t.display}: {Number(t.amount || 0).toFixed(0)}₽</Tag>
+                  )) },
+              ]}
+            />
+          </>
         )}
       </Card>
 
