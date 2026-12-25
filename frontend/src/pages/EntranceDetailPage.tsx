@@ -28,6 +28,7 @@ const EntranceDetailPage: React.FC = () => {
   const [systems, setSystems] = useState<any[]>([]);
   const [summary, setSummary] = useState<any>(null);
   const [payStats, setPayStats] = useState<any>(null);
+  const [payPeriod, setPayPeriod] = useState<string>('');
   const [tariffs, setTariffs] = useState<any[]>([]);
   const [sysModalOpen, setSysModalOpen] = useState(false);
   const [sysForm] = Form.useForm();
@@ -56,13 +57,25 @@ const EntranceDetailPage: React.FC = () => {
         api.get(`/entrances/${id}/systems/`).catch(() => ({ data: [] })),
         api.get(`/entrances/${id}/tariff_summary/`).catch(() => ({ data: null })),
         api.get('/tariffs/').catch(() => ({ data: [] })),
-        api.get(`/entrances/${id}/payment_stats/`).catch(() => ({ data: null })),
+        api.get(`/entrances/${id}/payment_stats/`, { params: payPeriod ? { period: payPeriod } : {} }).catch(() => ({ data: null })),
       ]);
       setSystems(sRes.data || []);
       setSummary(sumRes.data);
       setTariffs(tRes.data?.results || tRes.data || []);
       setPayStats(payRes.data);
     } catch (e) { /* не критично */ }
+  };
+
+  const fetchPayStats = async (period: string) => {
+    try {
+      const res = await api.get(`/entrances/${id}/payment_stats/`, { params: period ? { period } : {} });
+      setPayStats(res.data);
+    } catch { /* не критично */ }
+  };
+
+  const monthLabel = (p: string) => {
+    const parts = String(p).split('-');
+    return `${String(Number(parts[1])).padStart(2, '0')}.${parts[0]}`;
   };
 
   const openSysAdd = () => { sysForm.resetFields(); setSysModalOpen(true); };
@@ -155,10 +168,19 @@ const EntranceDetailPage: React.FC = () => {
         <>
           <Divider />
           <Card
-            title="💵 Сборы по ЕРЦ (тариф)"
-            extra={payStats.period ? <Text type="secondary" style={{ fontSize: 12 }}>Данные ЕРЦ на {
-              (() => { const p = String(payStats.period).split('-'); return `${String(Number(p[1])).padStart(2, '0')}.${p[0]}`; })()
-            }</Text> : null}
+            title={`💵 Сборы по ЕРЦ за ${payStats.period ? monthLabel(payStats.period) : 'месяц'}`}
+            extra={(payStats.periods && payStats.periods.length > 1) ? (
+              <Space>
+                <Text type="secondary" style={{ fontSize: 12 }}>Месяц:</Text>
+                <Select
+                  size="small"
+                  style={{ width: 130 }}
+                  value={payPeriod || payStats.period || undefined}
+                  options={(payStats.periods || []).map((p: string) => ({ value: p, label: monthLabel(p) }))}
+                  onChange={(v) => { setPayPeriod(v); fetchPayStats(v); }}
+                />
+              </Space>
+            ) : null}
           >
             <Space size="large" wrap style={{ marginBottom: 12 }}>
               <div>
@@ -174,19 +196,19 @@ const EntranceDetailPage: React.FC = () => {
                     </div>
                   </div>
                   <div>
-                    <Text type="secondary">Начислено</Text>
+                    <Text type="secondary">Начислено за месяц</Text>
                     <div style={{ fontSize: 22, fontWeight: 700 }}>{Number(payStats.accrued || 0).toFixed(2)} ₽</div>
                   </div>
                   <div>
-                    <Text type="secondary">Факт оплаты ({payStats.paid_count} кв.)</Text>
+                    <Text type="secondary">Пришло за месяц ({payStats.paid_count} кв.)</Text>
                     <div style={{ fontSize: 22, fontWeight: 700, color: '#52c41a' }}>
                       {Number(payStats.paid_amount || 0).toFixed(2)} ₽
                     </div>
                   </div>
                   <div>
-                    <Text type="secondary">Должники ({payStats.debt_count} кв.)</Text>
-                    <div style={{ fontSize: 22, fontWeight: 700, color: payStats.debt_count ? '#cf1322' : undefined }}>
-                      {Number(payStats.debt_amount || 0).toFixed(2)} ₽
+                    <Text type="secondary">Не оплачено за месяц ({Math.max((payStats.apartments_erc || 0) - (payStats.paid_count || 0), 0)} кв.)</Text>
+                    <div style={{ fontSize: 22, fontWeight: 700, color: (payStats.unpaid_amount || 0) > 0 ? '#cf1322' : undefined }}>
+                      {Number(payStats.unpaid_amount || 0).toFixed(2)} ₽
                     </div>
                   </div>
                   <div>
@@ -201,19 +223,19 @@ const EntranceDetailPage: React.FC = () => {
               ) : (
                 <>
                   <div>
-                    <Text type="secondary">Начислено по ЕРЦ</Text>
+                    <Text type="secondary">Начислено за месяц (ЕРЦ)</Text>
                     <div style={{ fontSize: 22, fontWeight: 700 }}>{Number(payStats.erc_charged || 0).toFixed(2)} ₽</div>
                   </div>
                   <div>
-                    <Text type="secondary">Оплачено по ЕРЦ ({payStats.paid_count} кв.)</Text>
+                    <Text type="secondary">Пришло за месяц ({payStats.paid_count} кв.)</Text>
                     <div style={{ fontSize: 22, fontWeight: 700, color: '#52c41a' }}>
                       {Number(payStats.erc_paid || 0).toFixed(2)} ₽
                     </div>
                   </div>
                   <div>
-                    <Text type="secondary">Не оплачено ({payStats.debt_count} кв.)</Text>
-                    <div style={{ fontSize: 22, fontWeight: 700, color: payStats.debt_count ? '#cf1322' : undefined }}>
-                      {Number(payStats.erc_debt || 0).toFixed(2)} ₽
+                    <Text type="secondary">Не оплачено за месяц ({Math.max((payStats.apartments_erc || 0) - (payStats.paid_count || 0), 0)} кв.)</Text>
+                    <div style={{ fontSize: 22, fontWeight: 700, color: (payStats.erc_unpaid || 0) > 0 ? '#cf1322' : undefined }}>
+                      {Number(payStats.erc_unpaid || 0).toFixed(2)} ₽
                     </div>
                   </div>
                   <div>
@@ -229,9 +251,10 @@ const EntranceDetailPage: React.FC = () => {
             </Space>
             {payStats.mode === 'tariff' && payStats.erc_charged > 0 && (
               <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 8 }}>
-                По файлам ЕРЦ: начислено {Number(payStats.erc_charged || 0).toFixed(2)} ₽,
+                За {payStats.period ? monthLabel(payStats.period) : 'месяц'} по файлам ЕРЦ:
+                начислено {Number(payStats.erc_charged || 0).toFixed(2)} ₽,
                 оплачено {Number(payStats.erc_paid || 0).toFixed(2)} ₽,
-                просрочено {Number(payStats.erc_debt || 0).toFixed(2)} ₽
+                не оплачено {Number(payStats.erc_unpaid || 0).toFixed(2)} ₽
               </Text>
             )}
             {payStats.mode !== 'tariff' && (
@@ -269,7 +292,7 @@ const EntranceDetailPage: React.FC = () => {
                   render: (v: any) => `${Number(v || 0).toFixed(2)} ₽` },
                 { title: 'Оплачено ЕРЦ', dataIndex: 'erc_paid', key: 'pd', width: 130, align: 'right' as const,
                   render: (v: any) => <Text style={{ color: Number(v || 0) > 0 ? '#52c41a' : '#bfbfbf' }}>{Number(v || 0).toFixed(2)} ₽</Text> },
-                { title: 'Просрочено', dataIndex: 'erc_overdue', key: 'od', width: 120, align: 'right' as const,
+                { title: 'Долг (всего)', dataIndex: 'erc_overdue', key: 'od', width: 120, align: 'right' as const,
                   render: (v: any) => Number(v || 0) > 0
                     ? <Text strong style={{ color: '#cf1322' }}>{Number(v).toFixed(2)} ₽</Text>
                     : <span style={{ color: '#bfbfbf' }}>—</span> },

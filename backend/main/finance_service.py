@@ -405,13 +405,43 @@ def company_summary(company):
 
 # ═════════════════════ СБОРЫ ПО ТАРИФУ (ФАКТ ОПЛАТЫ ПО ЕРЦ) ═════════════════════
 
-def _clients_with_erc(queryset):
-    """Клиенты + последние ЕРЦ-записи (начислено/оплачено/сальдо/период)."""
+def _available_periods():
+    """Доступные месяцы ЕРЦ (новые сначала)."""
+    return list(
+        ErcBillingRecord.objects.values_list('period', flat=True)
+        .distinct().order_by('-period')
+    )
+
+
+def parse_period(value):
+    """'YYYY-MM' / 'YYYY-MM-DD' → date первого дня месяца (или None)."""
+    if not value:
+        return None
+    from datetime import date as _date
+    text = str(value).strip()
+    try:
+        if len(text) == 7:
+            return _date.fromisoformat(text + '-01')
+        return _date.fromisoformat(text[:10])
+    except Exception:
+        try:
+            if len(text) == 7:
+                return _date.fromisoformat(text + '-01')
+        except Exception:
+            pass
+    return None
+
+
+def _clients_with_erc(queryset, period=None):
+    """Клиенты + ЕРЦ-записи за месяц period (или самые свежие)."""
     from django.db.models import OuterRef, Subquery
 
     latest = ErcBillingRecord.objects.filter(
         account__account_number=OuterRef('personal_account_number')
-    ).order_by('-period')
+    )
+    if period is not None:
+        latest = latest.filter(period=period)
+    latest = latest.order_by('-period')
     return queryset.annotate(
         erc_charged=Subquery(latest.values('charged')[:1]),
         erc_paid=Subquery(latest.values('paid')[:1]),
@@ -443,10 +473,10 @@ def _payment_status(charged, paid, end_balance):
     return 'unpaid'
 
 
-def _entrance_clients(entrance):
+def _entrance_clients(entrance, period=None):
     """Клиенты подъезда с лицевыми счетами (для статистики оплат)."""
     base = Client.objects.filter(building_id=entrance.building_id, entrance=entrance)
-    rows = list(_clients_with_erc(base.exclude(personal_account_number='')))
+    rows = list(_clients_with_erc(base.exclude(personal_account_number=''), period))
     if rows:
         return rows
     # У клиентов может быть не заполнен подъезд — берём по диапазону квартир
@@ -457,7 +487,8 @@ def _entrance_clients(entrance):
     except (TypeError, ValueError):
         return []
     qs = _clients_with_erc(
-        Client.objects.filter(building_id=entrance.building_id).exclude(personal_account_number='')
+        Client.objects.filter(building_id=entrance.building_id).exclude(personal_account_number=''),
+        period,
     )
     out = []
     for c in qs:
@@ -469,11 +500,11 @@ def _entrance_clients(entrance):
     return out
 
 
-def _payments_summary(clients, per_apartment):
-    """Сводка по списку клиентов: план по тарифу + факт оплаты по ЕРЦ."""
+def _payments_summary(clients, per_apartment, period=None):
+    """Сводка за календарный месяц: план по тарифу + факт оплаты по ЕРЦ."""
     paid_count = debt_count = unpaid_count = no_data_count = 0
     erc_charged = erc_paid = erc_debt = 0.0
-    period = None
+    erc_unpaid = 0.0
     rows = []
     for c in clients:
         charged = getattr(c, 'erc_charged', None)
@@ -493,6 +524,8 @@ def _payments_summary(clients, per_apartment):
             no_data_count += 1
         erc_charged += float(charged or 0)
         erc_paid += float(paid or 0)
+        # Не оплачено ЗА МЕСЯЦ: начисление месяца минус оплата месяца
+        erc_unpaid += max(float(charged or 0) - float(paid or 0), 0.0)
         overdue = max(float(end_balance or 0) - float(charged or 0), 0.0)
         erc_debt += overdue
         rows.append({
@@ -511,6 +544,7 @@ def _payments_summary(clients, per_apartment):
     total_apartments = len(rows)
     accrued = round(per_apartment * total_apartments, 2)
     paid_amount = round(per_apartment * paid_count, 2)
+    unpaid_amount = round(per_apartment * (total_apartments - paid_count), 2)
     debt_amount = round(per_apartment * debt_count, 2)
     percent = round(paid_amount / accrued * 100, 1) if accrued else 0.0
     percent_erc = round(erc_paid / erc_charged * 100, 1) if erc_charged else 0.0
@@ -522,6 +556,7 @@ def _payments_summary(clients, per_apartment):
         'mode': 'tariff' if per_apartment > 0 else 'erc',
         'accrued': accrued,
         'paid_amount': paid_amount,
+        'unpaid_amount': unpaid_amount,
         'debt_amount': debt_amount,
         'paid_count': paid_count,
         'debt_count': debt_count,
@@ -531,29 +566,38 @@ def _payments_summary(clients, per_apartment):
         'percent_erc': percent_erc,
         'erc_charged': round(erc_charged, 2),
         'erc_paid': round(erc_paid, 2),
+        'erc_unpaid': round(erc_unpaid, 2),
         'erc_debt': round(erc_debt, 2),
         'period': period.isoformat() if hasattr(period, 'isoformat') else period,
         'rows': rows,
     }
 
 
-def entrance_payment_stats(entrance):
-    """Начислено/оплачено по тарифу подъезда (по клиентам ЕРЦ)."""
+def entrance_payment_stats(entrance, period=None):
+    """Начислено/оплачено за месяц по тарифу подъезда (по клиентам ЕРЦ)."""
+    periods = _available_periods()
+    if period is None and periods:
+        period = periods[0]
     tariffs = apartment_tariffs(entrance.building, entrance)
     per_apartment = round(sum(t['amount'] for t in tariffs), 2)
-    clients = _entrance_clients(entrance)
-    data = _payments_summary(clients, per_apartment)
+    clients = _entrance_clients(entrance, period)
+    data = _payments_summary(clients, per_apartment, period)
     data.update({
         'entrance_id': entrance.id,
         'number': entrance.number,
         'tariffs': tariffs,
+        'periods': [p.isoformat() if hasattr(p, 'isoformat') else p for p in periods],
     })
     return data
 
 
-def building_payment_stats(building):
-    """Начислено/оплачено по тарифу дома: итог + по подъездам."""
+def building_payment_stats(building, period=None):
+    """Начислено/оплачено за месяц по тарифу дома: итог + по подъездам."""
     from django.db.models import Q
+
+    periods = _available_periods()
+    if period is None and periods:
+        period = periods[0]
 
     building_tariffs = _active_building_systems(building)
     per_default = round(sum(_tariff_amount(s) for s in building_tariffs), 2)
@@ -563,7 +607,7 @@ def building_payment_stats(building):
     seen_client_ids = set()
     debtor_rows = []
     for e in entrances:
-        st = entrance_payment_stats(e)
+        st = entrance_payment_stats(e, period)
         for r in st['rows']:
             seen_client_ids.add(r['client_id'])
             if r['status'] == 'debt':
@@ -576,6 +620,7 @@ def building_payment_stats(building):
             'mode': st['mode'],
             'accrued': st['accrued'],
             'paid_amount': st['paid_amount'],
+            'unpaid_amount': st['unpaid_amount'],
             'debt_amount': st['debt_amount'],
             'paid_count': st['paid_count'],
             'debt_count': st['debt_count'],
@@ -584,16 +629,18 @@ def building_payment_stats(building):
             'percent_erc': st['percent_erc'],
             'erc_charged': st['erc_charged'],
             'erc_paid': st['erc_paid'],
+            'erc_unpaid': st['erc_unpaid'],
             'erc_debt': st['erc_debt'],
             'period': st['period'],
         })
 
     # Клиенты дома без привязки к подъезду (или в подъездах без своих тарифов)
     rest_qs = _clients_with_erc(
-        Client.objects.filter(Q(building=building)).exclude(personal_account_number='')
+        Client.objects.filter(Q(building=building)).exclude(personal_account_number=''),
+        period,
     )
     rest = [c for c in rest_qs if c.id not in seen_client_ids]
-    rest_sum = _payments_summary(rest, per_default)
+    rest_sum = _payments_summary(rest, per_default, period)
     for r in rest_sum['rows']:
         # для "остальных" клиентов показываем тариф дома
         if not r['per_apartment']:
@@ -612,12 +659,15 @@ def building_payment_stats(building):
     data = {
         'building_id': building.id,
         'address': str(building),
-        'period': rest_sum['period'] or next((r['period'] for r in entrance_rows if r.get('period')), None),
+        'period': (period.isoformat() if hasattr(period, 'isoformat') else period)
+                  or rest_sum['period'] or next((r['period'] for r in entrance_rows if r.get('period')), None),
+        'periods': [p.isoformat() if hasattr(p, 'isoformat') else p for p in periods],
         'apartments_erc': int(_sum('apartments_erc')),
         'per_apartment': per_default,
         'mode': 'tariff' if has_tariff else 'erc',
         'accrued': accrued,
         'paid_amount': paid_amount,
+        'unpaid_amount': _sum('unpaid_amount'),
         'debt_amount': _sum('debt_amount'),
         'paid_count': int(_sum('paid_count')),
         'debt_count': int(_sum('debt_count')),
@@ -626,6 +676,7 @@ def building_payment_stats(building):
         'percent_erc': round(erc_paid / erc_charged * 100, 1) if erc_charged else 0.0,
         'erc_charged': erc_charged,
         'erc_paid': erc_paid,
+        'erc_unpaid': _sum('erc_unpaid'),
         'erc_debt': _sum('erc_debt'),
         'entrances': entrance_rows,
         'without_entrance': {

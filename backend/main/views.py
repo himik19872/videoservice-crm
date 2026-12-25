@@ -4767,10 +4767,11 @@ class BuildingViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['get'], url_path='payment_stats')
     def payment_stats(self, request, pk=None):
-        """Начислено/оплачено по тарифу дома: сколько квартир платят, кто должен."""
+        """Начислено/оплачено за месяц по тарифу дома: сколько квартир платят, кто должен."""
         building = self.get_object()
-        from .finance_service import building_payment_stats
-        return Response(building_payment_stats(building))
+        from .finance_service import building_payment_stats, parse_period
+        period = parse_period(request.query_params.get('period'))
+        return Response(building_payment_stats(building, period))
 
     @action(detail=True, methods=['post'])
     def auto_entrances(self, request, pk=None):
@@ -9815,10 +9816,11 @@ class BuildingEntranceViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['get'], url_path='payment_stats')
     def payment_stats(self, request, pk=None):
-        """Начислено/оплачено по тарифу подъезда и список должников."""
+        """Начислено/оплачено за месяц по тарифу подъезда и список должников."""
         entrance = self.get_object()
-        from .finance_service import entrance_payment_stats
-        return Response(entrance_payment_stats(entrance))
+        from .finance_service import entrance_payment_stats, parse_period
+        period = parse_period(request.query_params.get('period'))
+        return Response(entrance_payment_stats(entrance, period))
 
 
 MONTH_NAMES_RU = ['', 'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
