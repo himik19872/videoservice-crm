@@ -87,6 +87,7 @@ def debt_info(client, record=None):
     if hasattr(client, 'erc_balance_end'):
         balance = float(client.erc_balance_end or 0)
         charged = float(getattr(client, 'erc_charged', 0) or 0)
+        paid = float(getattr(client, 'erc_paid', 0) or 0)
         period = getattr(client, 'erc_period', None)
         record_id = getattr(client, 'erc_record_id', None)
     else:
@@ -95,11 +96,13 @@ def debt_info(client, record=None):
         if record is None:
             balance = None
             charged = 0.0
+            paid = 0.0
             period = None
             record_id = None
         else:
             balance = float(record.balance_end or 0)
             charged = float(record.charged or 0)
+            paid = float(record.paid or 0)
             period = record.period
             record_id = record.id
 
@@ -122,8 +125,14 @@ def debt_info(client, record=None):
 
     debt_total = round(max(balance, 0.0), 2)
     advance = round(max(-balance, 0.0), 2)
-    # Просроченный долг: всё, что сверх текущего начисления
-    debt = round(max(balance - charged, 0.0), 2)
+    # Просроченный долг: всё, что сверх текущего начисления.
+    # Если клиент оплатил текущее начисление полностью (% оплаты 100) —
+    # считаем, что он платит, и долга не показываем (сальдо у ЕРЦ идёт «с лагом»).
+    current_paid = bool(charged > 0 and paid >= charged - 0.01)
+    if current_paid:
+        debt = 0.0
+    else:
+        debt = round(max(balance - charged, 0.0), 2)
 
     # Отметка «долг оплачен» действует, если сделана не раньше периода
     # последней ЕРЦ-записи (при следующем импорте долг снова проверяется)
@@ -190,17 +199,25 @@ def sync_debt_tracking(batch=2000):
         .annotate(
             bal=Subquery(latest.values('balance_end')[:1]),
             ch=Subquery(latest.values('charged')[:1]),
+            pd=Subquery(latest.values('paid')[:1]),
             per=Subquery(latest.values('period')[:1]),
         )
         .only('id', 'erc_debt_since')
-        .values_list('id', 'bal', 'ch', 'per', 'erc_debt_since')
+        .values_list('id', 'bal', 'ch', 'pd', 'per', 'erc_debt_since')
     )
 
     to_set, to_clear = [], []
-    for cid, bal, ch, per, since in qs.iterator(chunk_size=batch):
+    for cid, bal, ch, pd, per, since in qs.iterator(chunk_size=batch):
         if bal is None:
             continue
-        overdue = float(bal or 0) - float(ch or 0)
+        ch_val = float(ch or 0)
+        pd_val = float(pd or 0)
+        # Текущее начисление оплачено — клиент платит, просрочки нет
+        if ch_val > 0 and pd_val >= ch_val - 0.01:
+            if since is not None:
+                to_clear.append(cid)
+            continue
+        overdue = float(bal or 0) - ch_val
         if overdue > 0.009:
             if since is None:
                 to_set.append((cid, per or _date.today()))
@@ -451,10 +468,10 @@ def _clients_with_erc(queryset, period=None):
 
 
 def _payment_status(charged, paid, end_balance):
-    """Статус оплаты квартиры по последней ЕРЦ-записи.
+    """Статус оплаты квартиры за месяц по ЕРЦ-записи.
 
     paid     — оплатил текущее начисление (сальдо «с лагом» в расчёт не берём)
-    debt     — есть просроченный долг (сальдо больше текущего начисления)
+    debt     — начисление не оплачено и есть просрочка (сальдо больше начисления)
     unpaid   — текущее начисление не оплачено, но просрочки пока нет
     no_data  — ЕРЦ-записи нет
     """
@@ -463,13 +480,13 @@ def _payment_status(charged, paid, end_balance):
     charged = float(charged or 0)
     paid = float(paid or 0)
     end_balance = float(end_balance or 0)
+    if charged > 0 and paid >= charged - 0.01:
+        return 'paid'
     overdue = end_balance - charged
     if overdue > 0.009:
         return 'debt'
     if charged <= 0:
         return 'paid' if end_balance <= 0.009 else 'debt'
-    if paid >= charged - 0.01:
-        return 'paid'
     return 'unpaid'
 
 

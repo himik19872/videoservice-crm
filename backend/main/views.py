@@ -1797,6 +1797,7 @@ class ClientViewSet(viewsets.ModelViewSet):
         ).annotate(
             erc_balance_end=Subquery(latest.values('balance_end')[:1]),
             erc_charged=Subquery(latest.values('charged')[:1]),
+            erc_paid=Subquery(latest.values('paid')[:1]),
             erc_period=Subquery(latest.values('period')[:1]),
             erc_record_id=Subquery(latest.values('id')[:1]),
         )
@@ -1850,10 +1851,12 @@ class ClientViewSet(viewsets.ModelViewSet):
             queryset = queryset.filter(region=region)
 
         # Фильтр «только должники по ЕРЦ» (?debt_only=true):
-        # просроченный долг = сальдо больше текущего начисления (> 1 месяца)
+        # просроченный долг = сальдо больше текущего начисления (> 1 месяца),
+        # при этом текущее начисление не оплачено
         if self.request.query_params.get('debt_only', '').strip() == 'true':
             from django.db.models import F
             queryset = queryset.filter(erc_balance_end__gt=F('erc_charged'))
+            queryset = queryset.exclude(erc_paid__gte=F('erc_charged'))
 
         return queryset
 
